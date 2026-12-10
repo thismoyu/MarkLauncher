@@ -66,16 +66,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 4. 选择 `extension/` 目录（不是项目根目录）
 
 ### 发布流程
+<!-- [AGUI][Eugene][MOD] @{ -->
+<!-- 发布示例的标签和压缩包名称更新至 v2.0.0 -->
+<!-- git tag v1.0.6 -->
+<!-- git push origin v1.0.6 -->
+<!-- # 1. 打包 extension/ 目录为 marklauncher-v1.0.6.zip -->
 ```bash
 # 创建并推送版本 tag（自动触发 GitHub Actions 发布）
-git tag v1.0.6
-git push origin v1.0.6
+git tag v2.0.0
+git push origin v2.0.0
 
 # Workflow 会自动：
-# 1. 打包 extension/ 目录为 marklauncher-v1.0.6.zip
+# 1. 打包 extension/ 目录为 marklauncher-v2.0.0.zip
 # 2. 创建 GitHub Release
 # 3. 上传 zip 文件到 Release
 ```
+<!-- [AGUI] @} -->
 
 ### GitHub Actions Workflows
 - **release.yml**: 在推送 `v*` tag 时触发，自动打包并发布到 GitHub Releases
@@ -199,7 +205,11 @@ git push origin v1.0.6
 - Chrome Extension V3 配置
 - 定义权限和入口点
 - 设置新标签页覆盖
-- 当前版本: 1.0.6
+  <!-- [AGUI][Eugene][MOD] @{ -->
+  <!-- 当前扩展版本更新至 2.0.0 -->
+  <!-- - 当前版本: 1.0.6 -->
+- 当前版本: 2.0.0
+  <!-- [AGUI] @} -->
 
 ### newtab.js (MarkLauncher 类)
 **重要方法**：
@@ -269,6 +279,9 @@ git push origin v1.0.6
 - 不支持 Firefox/Safari（不同扩展 API）
 
 ## 版本历史
+<!-- [AGUI][Eugene][ADD] @{ -->
+- **v2.0.0** 更新新标签页的卡片、导航和主题，支持拖动排序、跨文件夹移动和右键删除书签。
+  <!-- [AGUI] @} -->
 - **v1.0.6**:
   - 调整整体界面为更紧凑的卡片与侧边导航样式
   - 左侧导航点击分组后，右侧仅显示当前分组，`All` 显示全部

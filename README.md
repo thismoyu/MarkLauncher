@@ -133,20 +133,37 @@ marklauncher/
 
 ## 发布流程
 
+<!-- [AGUI][Eugene][MOD] @{ -->
+<!-- 发布示例的标签和压缩包名称更新至 v2.0.0 -->
+<!-- git tag v1.0.6 -->
+<!-- git push origin v1.0.6 -->
+<!-- # 1. 打包 extension/ 目录为 marklauncher-v1.0.6.zip -->
 ```bash
 # 创建版本标签
-git tag v1.0.6
-git push origin v1.0.6
+git tag v2.0.0
+git push origin v2.0.0
 
 # GitHub Actions 自动：
-# 1. 打包 extension/ 目录为 marklauncher-v1.0.6.zip
+# 1. 打包 extension/ 目录为 marklauncher-v2.0.0.zip
 # 2. 创建 GitHub Release
 # 3. 上传 zip 文件到 Release
 ```
+<!-- [AGUI] @} -->
 
 ## 版本历史
 
-### v1.0.6 (未发布)
+<!-- [AGUI][Eugene][ADD] @{ -->
+### v2.0.0 (未发布)
+
+- 重新设计新标签页的书签卡片、文件夹导航和明暗主题。
+- 支持拖动书签排序或跨文件夹移动，也可通过右键菜单移动或删除书签。
+<!-- [AGUI] @} -->
+
+<!-- [AGUI][Eugene][MOD] @{ -->
+<!-- 移除已有标签 v1.0.6 的未发布标注 -->
+<!-- ### v1.0.6 (未发布) -->
+### v1.0.6
+<!-- [AGUI] @} -->
 - 🎨 调整整体界面为更紧凑的卡片与侧边导航样式
 - 🧭 左侧导航点击分组后，右侧仅显示当前分组；`All` 才显示全部
 - 🧰 书签卡片内 hover 操作移除，统一迁移到右键菜单
