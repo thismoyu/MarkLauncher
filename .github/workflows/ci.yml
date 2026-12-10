@@ -14,6 +14,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Test bookmark navigation, pinning and search
+        run: node --test
+
       - name: Test extension packaging
         run: |
           cd extension

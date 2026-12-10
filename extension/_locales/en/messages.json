@@ -24,28 +24,16 @@
     "description": "The title for pinned bookmarks section"
   },
   "search_bookmarks": {
-    "message": "Search bookmarks...",
+    "message": "Search bookmarks",
     "description": "Placeholder text for bookmark search input"
   },
   "search_web": {
-    "message": "Search web...",
+    "message": "Search the web",
     "description": "Placeholder text for web search"
   },
   "search_results_title": {
     "message": "Search Results",
     "description": "The title for search results section"
-  },
-  "bookmarks_bar_folders": {
-    "message": "Bookmarks Bar Folders",
-    "description": "The title for bookmarks bar folders section"
-  },
-  "other_bookmarks_folders": {
-    "message": "Other Bookmarks Folders",
-    "description": "The title for other bookmarks folders section"
-  },
-  "bookmarks_bar_title": {
-    "message": "Bookmarks Bar",
-    "description": "The title for bookmarks bar bookmarks section"
   },
   "no_bookmarks": {
     "message": "No Bookmarks",
@@ -99,9 +87,29 @@
     "message": "Unpin from Top",
     "description": "Text for unpin bookmark action"
   },
+  "qrcode_failed": { "message": "Couldn’t generate the QR code. Use Copy Link below." },
   "qrcode_share": {
     "message": "Share QR Code",
     "description": "Text for QR code share action"
+  },
+  "move_to_folder": { "message": "Move to folder" },
+  "delete_bookmark": { "message": "Delete bookmark" },
+  "confirm_delete_bookmark": {
+    "message": "Delete “$title$” from your Chrome bookmarks?",
+    "placeholders": { "title": { "content": "$1" } }
+  },
+  "bookmark_edit_failed": {
+    "message": "Couldn’t update bookmarks. $reason$",
+    "placeholders": { "reason": { "content": "$1" } }
+  },
+  "account_folders": { "message": "Account" },
+  "device_folders": { "message": "This device" },
+  "cancel": { "message": "Cancel" },
+  "switch_search_mode": {
+    "message": "Switch between bookmark and web search"
+  },
+  "close": {
+    "message": "Close"
   },
   "clear_search": {
     "message": "Clear Search",
@@ -143,14 +151,6 @@
     "message": "Keyboard shortcut support",
     "description": "Feature 4 description"
   },
-  "qrcode_title": {
-    "message": "QR Code Share",
-    "description": "The title for QR code sharing modal"
-  },
-  "use_phone_scan": {
-    "message": "📱 Scan the QR code above with your phone to quickly access this website",
-    "description": "Instruction text for QR code sharing"
-  },
   "loading_text": {
     "message": "Loading bookmarks...",
     "description": "Text shown while loading bookmarks"
@@ -167,17 +167,12 @@
     "message": "Failed to load bookmarks",
     "description": "Error message when loading bookmarks fails"
   },
-  "link_copied": {
-    "message": "Link copied",
-    "description": "Success message when link is copied"
-  },
-  "link_copy_failed": {
-    "message": "Copy failed, please copy manually",
-    "description": "Error message when copy fails"
-  },
   "settings_saved": {
     "message": "Settings saved",
     "description": "Success message when settings are saved"
+  },
+  "unnamed_bookmark": {
+    "message": "Untitled bookmark"
   },
   "unnamed_folder": {
     "message": "Unnamed Folder",
@@ -207,14 +202,11 @@
     "message": "Follow your OS preference automatically",
     "description": "System theme description"
   },
-  "theme_button_title": {
-    "message": "Theme settings",
-    "description": "Tooltip for theme toggle button"
-  },
   "toggle_navigation": {
     "message": "Toggle navigation",
     "description": "Tooltip for mobile navigation toggle"
   },
+  "more_actions": { "message": "More" },
   "open_actions_menu": {
     "message": "Open actions menu",
     "description": "Tooltip for mobile actions dropdown"
@@ -226,34 +218,6 @@
   "appearance_desc": {
     "message": "Choose the visual style you prefer",
     "description": "Appearance panel description"
-  },
-  "sync_status": {
-    "message": "Sync Status",
-    "description": "Sync status label"
-  },
-  "sync_checking": {
-    "message": "Checking...",
-    "description": "Sync status checking text"
-  },
-  "sync_enabled": {
-    "message": "Sync Enabled",
-    "description": "Sync enabled status"
-  },
-  "sync_disabled": {
-    "message": "Sync Disabled",
-    "description": "Sync disabled status"
-  },
-  "sync_checking_status": {
-    "message": "Checking sync service status...",
-    "description": "Checking sync status description"
-  },
-  "sync_enabled_desc": {
-    "message": "Pinned data will sync across devices. Make sure you're signed in to Chrome.",
-    "description": "Sync enabled description"
-  },
-  "sync_disabled_desc": {
-    "message": "Pinned data is saved locally only and won't sync across devices.",
-    "description": "Sync disabled description"
   },
   "sync_quota_error": {
     "message": "Sync storage quota exceeded. Please contact support.",

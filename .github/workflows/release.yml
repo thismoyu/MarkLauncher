@@ -16,35 +16,26 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Get version from tag
-        id: get_version
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
       - name: Create extension zip
-        run: |
-          cd extension
-          zip -r ../marklauncher-v${{ steps.get_version.outputs.VERSION }}.zip . -x "*.DS_Store" "*.git*"
-
-      - name: Generate release notes
-        id: release_notes
-        run: |
-          echo "## 🚀 MarkLauncher ${{ steps.get_version.outputs.VERSION }}" > release_notes.md
-          echo "" >> release_notes.md
-          echo "### 📦 下载说明" >> release_notes.md
-          echo "1. 下载 \`marklauncher-v${{ steps.get_version.outputs.VERSION }}.zip\`" >> release_notes.md
-          echo "2. 解压 zip 文件" >> release_notes.md
-          echo "3. 打开 Chrome 浏览器，访问 \`chrome://extensions/\`" >> release_notes.md
-          echo "4. 启用\"开发者模式\"" >> release_notes.md
-          echo "5. 点击\"加载已解压的扩展程序\"，选择解压后的文件夹" >> release_notes.md
-          echo "" >> release_notes.md
-          echo "### ✨ 更新内容" >> release_notes.md
-          echo "请查看 [提交记录](https://github.com/${{ github.repository }}/commits/v${{ steps.get_version.outputs.VERSION }}) 了解详细更新内容。" >> release_notes.md
+        working-directory: extension
+        run: zip -r "../marklauncher-$GITHUB_REF_NAME.zip" . -x "*.DS_Store" "*.git*"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: marklauncher-v${{ steps.get_version.outputs.VERSION }}.zip
-          body_path: release_notes.md
+          files: marklauncher-${{ github.ref_name }}.zip
+          body: |
+            ## 🚀 MarkLauncher ${{ github.ref_name }}
+
+            ### 📦 下载说明
+            1. 下载 `marklauncher-${{ github.ref_name }}.zip`
+            2. 解压 zip 文件
+            3. 打开 Chrome 浏览器，访问 `chrome://extensions/`
+            4. 启用“开发者模式”
+            5. 点击“加载已解压的扩展程序”，选择解压后的文件夹
+
+            ### ✨ 更新内容
+            请查看 [提交记录](https://github.com/${{ github.repository }}/commits/${{ github.ref_name }}) 了解详细更新内容。
           draft: false
           prerelease: false
           generate_release_notes: false

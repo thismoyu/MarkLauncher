@@ -101,13 +101,13 @@ git push origin v1.0.6
 
 ### 4. 智能配色系统（newtab.js）
 使用 Canvas API 提取书签图标主色调：
-- 创建 32x32 Canvas 绘制图标
+- 复用一个 32×32 Canvas，每次采样前清空上一个图标
 - 统计像素颜色频率（采样步长4）
 - 过滤透明、纯白、纯黑色
 - 颜色量化减少数量（16级）
 - 应用为 CSS 变量驱动的详情卡片与置顶图标背景色
 - 处理 CORS 错误和加载失败
-- 在 `bindBookmarkItemEvents()` 中自动触发
+- 图标加载后，在浏览器空闲时采样并缓存颜色
 
 ### 5. CSS 变量主题系统
 ```css
@@ -206,14 +206,12 @@ git push origin v1.0.6
 - `init()`: 初始化，加载书签和设置
 - `loadBookmarks()`: 加载书签数据
 - `renderBookmarkItem()`: 渲染单个书签
-- `bindBookmarkItemEvents()`: 绑定书签事件并触发配色提取
-- `applyFaviconColorToCard()`: 应用图标颜色到卡片背景
 - `extractAndApplyColor()`: 提取主色调并应用（包含颜色统计算法）
-- `searchBookmarks()`: 搜索功能
+- `filterBookmarks()`: 搜索功能
 - `performWebSearch()`: 网络搜索（使用 Chrome Search API）
 - `loadSettings()` / `saveSettings()`: 设置管理
 - `showQRCodeModal()` / `generateQRCode()`: 二维码功能
-- `applyTheme()` / `toggleTheme()`: 主题功能
+- `applyTheme()`: 主题功能
 - `bindEvents()`: 绑定全局事件监听器（包括 ESC 键处理）
 
 ### styles.css

@@ -13,12 +13,6 @@
     "favicon",
     "search"
   ],
-  "web_accessible_resources": [
-    {
-      "resources": ["_favicon/*"],
-      "matches": ["<all_urls>"]
-    }
-  ],
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -28,6 +22,6 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "__MSG_settings__"
+    "default_title": "__MSG_bookmarks_manager__"
   }
 }

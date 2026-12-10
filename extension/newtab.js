@@ -1,9 +1,6 @@
-// 默认使用书签搜索模式
-const isGoogleSearch = false;
-
 // 全局国际化函数，支持占位符
 function t(key, substitutions) {
-    if (!key || !chrome?.i18n?.getMessage) {
+    if (!key || !globalThis.chrome?.i18n?.getMessage) {
         return key;
     }
 
@@ -23,6 +20,12 @@ function t(key, substitutions) {
     }
 }
 
+const PINNED_STORAGE_KEY = 'marklauncher_pinned_bookmarks';
+// 60 张卡片在当前 1–5 列布局中都能排满整行。
+const CARDS_PER_GRID = 60;
+const isLegacyBookmarkId = entry => /^\d+$/.test(entry);
+const legacyRootTypes = { '1': 'bookmarks-bar', '2': 'other' };
+const bookmarkRootType = node => node.folderType ?? legacyRootTypes[node.id];
 class MarkLauncher {
     constructor() {
         this.bookmarksBarData = { folders: [], bookmarks: [] };
@@ -39,51 +42,40 @@ class MarkLauncher {
 
         // 置顶功能相关
         this.pinnedBookmarks = []; // 存储置顶书签的URL列表
+        this.faviconColors = new Map();
+        this.faviconContext = null;
+        this.sectionElements = new Map();
         this.contextMenuTarget = null; // 右键菜单的目标书签项
         this.scrollAnimationFrame = null; // 记录当前滚动动画帧编号
+        this.groupAnimation = null;
 
         this.themeMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
-        // 检查Chrome API是否可用
-        if (!this.checkChromeAPI()) {
-            // 延迟错误显示，确保DOM已加载
-            setTimeout(() => {
-                this.showError(chrome.i18n.getMessage('chrome_api_error'));
-            }, 100);
+        if (!globalThis.chrome?.bookmarks) {
+            this.showError(t('chrome_api_error'));
+            this.showLoading(false);
             return;
         }
 
         this.init();
     }
 
-    checkChromeAPI() {
-        try {
-            return typeof chrome !== 'undefined' &&
-                   chrome.bookmarks &&
-                   chrome.runtime;
-        } catch (error) {
-            console.error('Chrome API检查失败:', error);
-            return false;
-        }
-    }
-
     // 初始化国际化文本
     initI18n() {
-        try {
-            this.updateI18nElements();
-            this.updateMainUIText();
-            this.updateVersionInfo();
-        } catch (error) {
-            console.error('初始化国际化失败:', error);
+        document.documentElement.lang = chrome.i18n.getUILanguage();
+        for (const element of document.querySelectorAll('[data-i18n]')) {
+            element.textContent = t(element.dataset.i18n);
         }
+        for (const element of document.querySelectorAll('[data-i18n-title]')) {
+            element.title = t(element.dataset.i18nTitle);
+        }
+        document.getElementById('appVersion').textContent = t('app_version', chrome.runtime.getManifest().version);
     }
 
     async init() {
         try {
             // 初始化国际化文本
             this.initI18n();
-            // 更新按钮提示
-            this.updateButtonTitles();
 
             // 初始化时隐藏空状态
             document.getElementById('emptyState').classList.add('hidden');
@@ -91,19 +83,19 @@ class MarkLauncher {
             this.showLoading(true);
             await this.loadSettings(); // 加载设置
             this.initTheme();
-            await this.loadPinnedBookmarks(); // 加载置顶书签
+            this.watchBookmarkChanges();
             await this.loadBookmarks();
+            await this.loadPinnedBookmarks();
             this.bindEvents();
             this.render();
 
             // 初始化搜索栏提示词和按钮
             this.updateSearchPlaceholder();
             this.updateSearchModeUI();
-
-            this.showLoading(false);
         } catch (error) {
             console.error('初始化失败:', error);
-            this.showError(chrome.i18n.getMessage('load_bookmarks_failed') + ': ' + error.message);
+            this.showError(t('load_bookmarks_failed') + ': ' + error.message);
+        } finally {
             this.showLoading(false);
         }
     }
@@ -112,50 +104,24 @@ class MarkLauncher {
      * 加载Chrome书签并按Bookmarks Bar和Other Bookmarks分类
      */
     async loadBookmarks() {
-        return new Promise((resolve, reject) => {
-            try {
-                chrome.bookmarks.getTree((bookmarkTree) => {
-                    if (chrome.runtime.lastError) {
-                        reject(new Error(`获取书签失败: ${chrome.runtime.lastError.message}`));
-                        return;
-                    }
-
-                    if (!bookmarkTree || bookmarkTree.length === 0) {
-                        reject(new Error('没有找到书签数据'));
-                        return;
-                    }
-
-                    // 解析书签数据
-                    this.parseChromeBookmarks(bookmarkTree[0].children);
-
-                    console.log('Bookmarks Bar:', this.bookmarksBarData.folders.length, '个文件夹,', this.bookmarksBarData.bookmarks.length, '个书签');
-                    console.log('Other Bookmarks:', this.otherBookmarksData.folders.length, '个文件夹,', this.otherBookmarksData.bookmarks.length, '个书签');
-                    resolve();
-                });
-            } catch (error) {
-                reject(new Error(`书签API调用失败: ${error.message}`));
-            }
-        });
+        const [root] = await chrome.bookmarks.getTree();
+        if (!root?.children) throw new Error(t('load_bookmarks_failed'));
+        this.bookmarksBarData = { folders: [], bookmarks: [] };
+        this.otherBookmarksData = { folders: [], bookmarks: [] };
+        this.parseChromeBookmarks(root.children);
     }
 
     /**
      * 解析Chrome书签树，分离Bookmarks Bar和Other Bookmarks
      */
     parseChromeBookmarks(nodes) {
-        // Chrome书签树结构：
-        // - Bookmarks Bar (id: "1")
-        // - Other Bookmarks (id: "2")
-        // - Mobile Bookmarks (id: "3")
-
         for (const node of nodes) {
-            if (node.id === "1") {
-                // Bookmarks Bar
+            const folderType = bookmarkRootType(node);
+            if (folderType === 'bookmarks-bar') {
                 this.parsePrimaryNode(node, 'bookmarks_bar');
-            } else if (node.id === "2") {
-                // Other Bookmarks
+            } else if (folderType === 'other') {
                 this.parsePrimaryNode(node, 'other_bookmarks');
             }
-            // 忽略Mobile Bookmarks (id: "3")
         }
     }
 
@@ -170,14 +136,13 @@ class MarkLauncher {
                 // 顶级书签
                 data.bookmarks.push({
                     id: child.id,
-                    title: child.title || this.getDomainFromUrl(child.url),
+                    parentId: node.id,
+                    syncing: node.syncing,
+                    title: child.title?.trim() || t('unnamed_bookmark'),
                     url: child.url,
-                    folderId: 'root',
-                    folderPath: [],
-                    favicon: this.getFaviconUrl(child.url),
-                    dateAdded: child.dateAdded || Date.now()
+                    folderPath: []
                 });
-            } else if (child.children && !child.url) {
+            } else if (child.children) {
                 // 文件夹
                 const folder = {
                     id: child.id,
@@ -197,49 +162,23 @@ class MarkLauncher {
      * 收集文件夹下的所有书签（包括子文件夹）
      */
     collectFolderBookmarks(nodes, bookmarks, parentPath) {
+        const subfolders = [];
         for (const node of nodes) {
             if (node.url) {
                 bookmarks.push({
                     id: node.id,
-                    title: node.title || this.getDomainFromUrl(node.url),
+                    parentId: node.parentId,
+                    title: node.title?.trim() || t('unnamed_bookmark'),
                     url: node.url,
-                    folderPath: [...parentPath],
-                    favicon: this.getFaviconUrl(node.url),
-                    dateAdded: node.dateAdded || Date.now()
+                    folderPath: parentPath
                 });
             } else if (node.children) {
                 // 递归收集子文件夹中的书签
-                this.collectFolderBookmarks(node.children, bookmarks, [...parentPath, node.title]);
+                subfolders.push(node);
             }
         }
-    }
-
-    /**
-     * 从URL获取域名
-     */
-    getDomainFromUrl(url) {
-        try {
-            const domain = new URL(url).hostname;
-            return domain.replace('www.', '');
-        } catch (error) {
-            return url;
-        }
-    }
-
-    /**
-     * 获取网站favicon URL，使用Chrome官方推荐的API
-     */
-    getFaviconUrl(url) {
-        // Chrome默认书签图标的SVG (Base64编码)
-        const chromeDefaultIcon = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZ3JhZDEiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdHlsZT0ic3RvcC1jb2xvcjojZjhmOWZhO3N0b3Atb3BhY2l0eToxIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0eWxlPSJzdG9wLWNvbG9yOiNlOWVjZWY7c3RvcC1vcGFjaXR5OjEiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSJ1cmwoI2dyYWQxKSIgc3Ryb2tlPSIjZGVlMmU2IiBzdHJva2Utd2lkdGg9IjAuNSIvPgogIDxyZWN0IHg9IjIiIHk9IjMiIHdpZHRoPSIxMiIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+CiAgPHJlY3QgeD0iMiIgeT0iNiIgd2lkdGg9IjEyIiBoZWlnaHQ9IjEiIHJ4PSIwLjUiIGZpbGw9IiM4NjhlOTYiLz4KICA8cmVjdCB4PSIyIiB5PSI5IiB3aWR0aD0iMTIiIGhlaWdodD0iMSIgcng9IjAuNSIgZmlsbD0iIzg2OGU5NiIvPgogIDxyZWN0IHg9IjIiIHk9IjEyIiB3aWR0aD0iOCIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+Cjwvc3ZnPg==';
-
-        try {
-            // 使用Chrome官方推荐的favicon API
-            const faviconUrl = `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`;
-            return faviconUrl;
-        } catch (error) {
-            // 如果URL解析失败，返回默认图标
-            return chromeDefaultIcon;
+        for (const folder of subfolders) {
+            this.collectFolderBookmarks(folder.children, bookmarks, [...parentPath, folder.title || t('unnamed_folder')]);
         }
     }
 
@@ -250,6 +189,150 @@ class MarkLauncher {
         return this.currentPrimaryTab === 'bookmarks_bar' ? this.bookmarksBarData : this.otherBookmarksData;
     }
 
+    watchBookmarkChanges() {
+        let timer;
+        const refresh = () => {
+            clearTimeout(timer);
+            timer = setTimeout(async () => {
+                try {
+                    await this.loadBookmarks();
+                    if (this.currentFolderId && this.currentFolderId !== 'root' &&
+                        !this.getCurrentData().folders.some(folder => folder.id === this.currentFolderId)) {
+                        this.currentFolderId = null;
+                    }
+                    const sections = document.getElementById('bookmarkSections');
+                    const focusedId = sections.querySelector('.bookmark-item:focus')?.dataset.id;
+                    this.render();
+                    for (const [key, element] of this.sectionElements) {
+                        if (!element.isConnected) this.sectionElements.delete(key);
+                    }
+                    if (focusedId) sections.querySelector(`[data-id="${CSS.escape(focusedId)}"]`)?.focus();
+                } catch (error) {
+                    this.showBookmarkError(error);
+                }
+            }, 30);
+        };
+        const { onCreated, onRemoved, onMoved, onChanged, onChildrenReordered } = chrome.bookmarks;
+        for (const event of [onCreated, onRemoved, onMoved, onChanged, onChildrenReordered]) {
+            event.addListener(refresh);
+        }
+    }
+
+    showBookmarkError(error) {
+        this.showNotification(t('bookmark_edit_failed', error.message), 'error');
+    }
+
+    bindBookmarkSorting() {
+        const content = document.querySelector('.bookmark-content');
+        let source;
+        let highlighted;
+        const sameGroup = (first, second) => {
+            if (first.parentElement.id === 'pinnedList' || second.parentElement.id === 'pinnedList') {
+                return first.parentElement === second.parentElement;
+            }
+            return first.dataset.parentId === second.dataset.parentId;
+        };
+        const dropTarget = event => {
+            const target = event.target.closest?.('.bookmark-item, [data-drop-folder], .primary-nav-item[data-primary]');
+            if (!source?.isConnected || !target || target.dataset.id === source.dataset.id) return null;
+            if (target.parentElement.id === 'pinnedList' && target.parentElement !== source.parentElement) return null;
+            return target;
+        };
+        const dropEdge = (event, target) => {
+            if (!target?.dataset.id || sameGroup(source, target)) return '';
+            const rect = target.getBoundingClientRect();
+            if (target.parentElement.clientWidth < 2 * rect.width) {
+                return event.clientY < rect.top + rect.height / 2 ? 'top' : 'bottom';
+            }
+            return event.clientX < rect.left + rect.width / 2 ? 'left' : 'right';
+        };
+        const highlight = (item, edge = '') => {
+            if (highlighted === item && (item?.dataset.dropEdge || '') === edge) return;
+            if (highlighted) {
+                highlighted.classList.remove('drop-target');
+                delete highlighted.dataset.dropEdge;
+            }
+            highlighted = item;
+            if (item) {
+                item.classList.add('drop-target');
+                if (edge) item.dataset.dropEdge = edge;
+            }
+        };
+        const finish = () => {
+            highlight(null);
+            source?.classList.remove('dragging');
+            source = null;
+        };
+        content.addEventListener('dragstart', event => {
+            source = event.target.closest('.bookmark-item');
+            if (!source) return;
+            source.classList.add('dragging');
+            event.dataTransfer.effectAllowed = 'copyMove';
+        });
+        document.addEventListener('dragover', event => {
+            if (!source) return;
+            event.preventDefault();
+            const target = dropTarget(event);
+            highlight(target, dropEdge(event, target));
+            event.dataTransfer.dropEffect = target ? 'move' : 'none';
+        });
+        document.addEventListener('drop', event => {
+            if (!source) return;
+            event.preventDefault();
+            const target = dropTarget(event);
+            if (target) {
+                this.moveToDropTarget(source, target, dropEdge(event, target)).catch(error => this.showBookmarkError(error));
+            }
+            finish();
+        });
+        document.addEventListener('dragend', finish);
+        content.addEventListener('keydown', event => {
+            const card = event.target.closest('.bookmark-item');
+            if (!card || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+            event.preventDefault();
+            const previous = event.key === 'ArrowUp';
+            const sibling = previous ? 'previousElementSibling' : 'nextElementSibling';
+            let target = card;
+            do {
+                const list = target.parentElement;
+                target = target[sibling];
+                if (!target && list[sibling]?.matches('.bookmark-list')) {
+                    target = previous ? list[sibling].lastElementChild : list[sibling].firstElementChild;
+                }
+            } while (target && !sameGroup(card, target));
+            if (target) this.moveToDropTarget(card, target).catch(error => this.showBookmarkError(error));
+        });
+    }
+
+    async moveToDropTarget(source, target, edge) {
+        if (target.dataset.primary) {
+            const rootType = target.dataset.primary === 'bookmarks_bar' ? 'bookmarks-bar' : 'other';
+            return this.showMoveDialog(source, rootType);
+        }
+        const after = edge ? edge === 'right' || edge === 'bottom' :
+            Boolean(source.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (target.parentElement.id === 'pinnedList') {
+            const url = source.getAttribute('href');
+            const anchor = target.getAttribute('href');
+            await this.updatePinnedBookmarks(pins => {
+                if (!pins.includes(url) || !pins.includes(anchor) || url === anchor) return pins;
+                const next = pins.filter(pin => pin !== url);
+                next.splice(next.indexOf(anchor) + Number(after), 0, url);
+                return next;
+            });
+            return;
+        }
+
+        const anchorId = target.dataset.id;
+        const parentId = target.dataset.dropFolder ?? target.dataset.parentId;
+        const [bookmark, anchor] = await chrome.bookmarks.get(anchorId ? [source.dataset.id, anchorId] : source.dataset.id);
+        if (bookmark.parentId !== source.dataset.parentId || (anchor && anchor.parentId !== parentId)) return;
+        const destination = { parentId };
+        // Chrome 接受移出原书签之前的插入位置，索引也包含子文件夹。
+        if (anchor) destination.index = anchor.index + Number(after);
+        await chrome.bookmarks.move(bookmark.id, destination);
+    }
+
     /**
      * 绑定事件监听器
      */
@@ -257,22 +340,12 @@ class MarkLauncher {
         const searchInput = document.getElementById('searchInput');
         const clearSearch = document.getElementById('clearSearch');
 
-        // 一级导航切换
-        document.getElementById('bookmarksBarTab').addEventListener('click', () => {
-            this.switchPrimaryTab('bookmarks_bar');
-        });
-
-        document.getElementById('otherBookmarksTab').addEventListener('click', () => {
-            this.switchPrimaryTab('other_bookmarks');
-        });
+        for (const tab of document.querySelectorAll('.primary-nav-item')) {
+            tab.addEventListener('click', () => this.switchPrimaryTab(tab.dataset.primary));
+        }
 
         // 搜索模式切换
-        const searchModeToggle = document.getElementById('searchModeToggle');
-        if (searchModeToggle) {
-            searchModeToggle.addEventListener('click', () => {
-                this.toggleSearchMode();
-            });
-        }
+        document.getElementById('searchModeToggle').addEventListener('click', () => this.toggleSearchMode());
 
         // 搜索功能
         searchInput.addEventListener('input', (e) => {
@@ -291,6 +364,14 @@ class MarkLauncher {
             this.clearSearch();
         });
 
+        document.getElementById('emptyAction').addEventListener('click', () => {
+            if (this.searchTerm) {
+                this.clearSearch();
+            } else {
+                chrome.tabs.create({ url: 'chrome://bookmarks' });
+            }
+        });
+
         // 左侧导航
         document.getElementById('folderNavigation').addEventListener('click', (e) => {
             const navItem = e.target.closest('.folder-nav-item');
@@ -300,25 +381,9 @@ class MarkLauncher {
             }
         });
 
-        // 下载按钮
-        document.getElementById('downloadBtn').addEventListener('click', () => {
-            this.openDownloadPage();
-        });
-
-        // 历史记录按钮
-        document.getElementById('historyBtn').addEventListener('click', () => {
-            this.openHistoryPage();
-        });
-
-        // 书签管理器按钮
-        document.getElementById('bookmarksBtn').addEventListener('click', () => {
-            this.openBookmarksPage();
-        });
-
-        // 扩展管理按钮
-        document.getElementById('extensionsBtn').addEventListener('click', () => {
-            this.openExtensionsPage();
-        });
+        for (const button of document.querySelectorAll('[data-chrome-page]')) {
+            button.addEventListener('click', () => chrome.tabs.create({ url: button.dataset.chromePage }));
+        }
 
         // 设置按钮
         document.getElementById('settingsBtn').addEventListener('click', () => {
@@ -328,7 +393,7 @@ class MarkLauncher {
         // 键盘快捷键
         document.addEventListener('keydown', (e) => {
             // Tab键快速切换搜索模式
-            if (e.key === 'Tab' && document.activeElement === searchInput) {
+            if (e.key === 'Tab' && !e.shiftKey && document.activeElement === searchInput) {
                 e.preventDefault();
                 this.toggleSearchMode();
             }
@@ -337,10 +402,15 @@ class MarkLauncher {
             if (e.ctrlKey && e.key === 'k') {
                 e.preventDefault();
                 searchInput.focus();
+                searchInput.scrollIntoView({ block: 'nearest' });
             }
 
             // Escape 清除搜索或关闭设置弹窗
             if (e.key === 'Escape') {
+                if (this.contextMenuTarget) {
+                    this.hideContextMenu();
+                    return;
+                }
                 const settingsModal = document.getElementById('settingsModal');
                 const qrcodeModal = document.getElementById('qrcodeModal');
 
@@ -356,6 +426,14 @@ class MarkLauncher {
                     return;
                 }
 
+                const expanded = document.querySelector('.main-header [aria-expanded="true"]');
+                if (expanded) {
+                    this.closeMobileActionsMenu();
+                    this.closeMobileNavigationPanel();
+                    expanded.focus();
+                    return;
+                }
+
                 // 最后清除搜索
                 searchInput.blur();
                 if (this.searchTerm) {
@@ -364,9 +442,13 @@ class MarkLauncher {
             }
         });
 
-        // 右键菜单事件
+        this.watchFavicons(document.getElementById('pinnedList'));
+
+        document.getElementById('closeQrcodeBtn').onclick = () => this.hideQRCodeModal();
+        document.querySelector('.qrcode-overlay').onclick = () => this.hideQRCodeModal();
+        this.bindSettingsEvents();
         this.bindContextMenuEvents();
-        this.bindMobileSearchToggle();
+        this.bindBookmarkSorting();
         this.bindMobileActionsMenu();
         this.bindMobileNavigationToggle();
         this.bindResponsiveHandlers();
@@ -378,14 +460,19 @@ class MarkLauncher {
     bindContextMenuEvents() {
         // 右键菜单项点击事件
         const contextMenu = document.getElementById('contextMenu');
-        const contextMenuItems = contextMenu.querySelectorAll('.context-menu-item');
-
-        contextMenuItems.forEach(item => {
-            item.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const action = item.dataset.action;
-                this.handleContextMenuClick(action);
-            });
+        const moveDialog = document.getElementById('moveBookmarkDialog');
+        moveDialog.addEventListener('keydown', event => event.stopPropagation());
+        moveDialog.querySelector('form').addEventListener('submit', event => {
+            const parentId = event.submitter?.value;
+            if (parentId) chrome.bookmarks.move(moveDialog.dataset.bookmarkId, { parentId })
+                .catch(error => this.showBookmarkError(error));
+        });
+        contextMenu.addEventListener('click', event => {
+            const item = event.target.closest('[data-action]');
+            if (item) {
+                event.stopPropagation();
+                this.handleContextMenuClick(item.dataset.action);
+            }
         });
 
         // 点击其他地方隐藏右键菜单
@@ -403,59 +490,6 @@ class MarkLauncher {
                 this.showContextMenu(e.clientX, e.clientY, bookmarkItem);
             }
         });
-
-        // 键盘事件隐藏右键菜单
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                this.hideContextMenu();
-            }
-        });
-    }
-
-    /**
-     * 移动端搜索栏展开按钮
-     */
-    bindMobileSearchToggle() {
-        const toggleBtn = document.getElementById('mobileSearchToggle');
-        const searchSection = document.querySelector('.search-section');
-        const searchInput = document.getElementById('searchInput');
-        if (!toggleBtn || !searchSection || !searchInput) return;
-
-        const openSearch = () => {
-            if (window.innerWidth > 768) return;
-            searchSection.classList.add('mobile-search-active');
-            requestAnimationFrame(() => searchInput.focus());
-        };
-
-        const closeSearch = () => {
-            if (window.innerWidth > 768) return;
-            this.closeMobileSearch();
-        };
-
-        toggleBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (searchSection.classList.contains('mobile-search-active')) {
-                closeSearch();
-            } else {
-                openSearch();
-            }
-        });
-
-        document.addEventListener('click', (e) => {
-            if (window.innerWidth > 768) return;
-            if (!searchSection.contains(e.target)) {
-                closeSearch();
-            }
-        });
-
-        searchInput.addEventListener('keydown', (e) => {
-            if (window.innerWidth > 768) return;
-            if (e.key === 'Escape') {
-                e.stopPropagation();
-                this.closeMobileSearch();
-                searchInput.blur();
-            }
-        });
     }
 
     /**
@@ -468,10 +502,10 @@ class MarkLauncher {
 
         toggleBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            actions.classList.toggle('open');
-            toggleBtn.classList.toggle('active', actions.classList.contains('open'));
+            toggleBtn.setAttribute('aria-expanded', actions.classList.toggle('open'));
         });
 
+        actions.addEventListener('click', () => this.closeMobileActionsMenu());
         document.addEventListener('click', (e) => {
             if (!actions.contains(e.target) && !toggleBtn.contains(e.target)) {
                 this.closeMobileActionsMenu();
@@ -494,7 +528,7 @@ class MarkLauncher {
                 e.stopPropagation();
             }
             const isOpen = sidebar.classList.toggle('open');
-            toggleBtn.classList.toggle('active', isOpen);
+            toggleBtn.setAttribute('aria-expanded', isOpen);
             if (backdrop) {
                 backdrop.classList.toggle('show', isOpen);
             }
@@ -518,8 +552,9 @@ class MarkLauncher {
         window.addEventListener('resize', () => {
             if (window.innerWidth > 768) {
                 this.closeMobileNavigationPanel();
+            }
+            if (!document.getElementById('mobileActionsToggle').offsetWidth) {
                 this.closeMobileActionsMenu();
-                this.closeMobileSearch();
             }
         });
     }
@@ -532,7 +567,7 @@ class MarkLauncher {
         const toggleBtn = document.getElementById('mobileNavToggle');
         const backdrop = document.getElementById('navBackdrop');
         sidebar?.classList.remove('open');
-        toggleBtn?.classList.remove('active');
+        toggleBtn?.setAttribute('aria-expanded', 'false');
         backdrop?.classList.remove('show');
     }
 
@@ -543,17 +578,7 @@ class MarkLauncher {
         const actions = document.getElementById('headerActions');
         const toggleBtn = document.getElementById('mobileActionsToggle');
         actions?.classList.remove('open');
-        toggleBtn?.classList.remove('active');
-    }
-
-    /**
-     * 关闭移动端搜索框
-     */
-    closeMobileSearch() {
-        const searchSection = document.querySelector('.search-section');
-        if (searchSection) {
-            searchSection.classList.remove('mobile-search-active');
-        }
+        toggleBtn?.setAttribute('aria-expanded', 'false');
     }
 
     /**
@@ -563,9 +588,7 @@ class MarkLauncher {
         const label = document.getElementById('mobileNavLabel');
         if (!label) return;
 
-        const primaryLabel = this.currentPrimaryTab === 'bookmarks_bar'
-            ? t('bookmarks_bar')
-            : t('other_bookmarks');
+        const primaryLabel = t(this.currentPrimaryTab);
 
         let detailLabel = t('all_bookmarks');
         const data = this.getCurrentData();
@@ -577,6 +600,9 @@ class MarkLauncher {
         }
 
         label.textContent = `${primaryLabel} › ${detailLabel}`;
+        const title = document.getElementById('viewTitle');
+        title.textContent = detailLabel;
+        title.title = detailLabel;
     }
 
     /**
@@ -590,65 +616,29 @@ class MarkLauncher {
 
         // 更新一级导航状态
         document.querySelectorAll('.primary-nav-item').forEach(item => {
-            item.classList.remove('active');
+            const selected = item.dataset.primary === tab;
+            item.classList.toggle('active', selected);
+            item.setAttribute('aria-pressed', String(selected));
         });
 
-        const activeTab = tab === 'bookmarks_bar' ?
-            document.getElementById('bookmarksBarTab') :
-            document.getElementById('otherBookmarksTab');
-
-        activeTab.classList.add('active');
-
         // 更新二级导航标题
-        const navTitle = document.getElementById('secondaryNavTitle');
-        navTitle.textContent = tab === 'bookmarks_bar' ? chrome.i18n.getMessage('bookmarks_bar_folders') : chrome.i18n.getMessage('other_bookmarks_folders');
+        document.getElementById('secondaryNavTitle').textContent = t(tab);
 
         // 重新渲染界面（保持搜索状态）
         this.renderNavigation();
         this.renderBookmarkContent();
+        this.animateGroupChange();
+        this.smoothScroll(document.querySelector('.bookmark-content'), 0, 160);
     }
 
     /**
      * 切换搜索模式
      */
     toggleSearchMode() {
-        // 切换搜索模式
         this.searchMode = this.searchMode === 'bookmark' ? 'web' : 'bookmark';
-
         this.updateSearchModeUI();
         this.updateSearchPlaceholder();
-
-        // 处理搜索状态
-        if (this.searchTerm) {
-            if (this.searchMode === 'bookmark') {
-                this.renderBookmarkContent();
-            } else {
-                // 网络搜索模式下隐藏书签内容
-                document.getElementById('bookmarkSections').innerHTML = '';
-                document.getElementById('emptyState').classList.add('hidden');
-            }
-        }
-    }
-
-    /**
-     * 设置搜索模式
-     */
-    setSearchMode(mode) {
-        if (this.searchMode === mode) return;
-
-        this.searchMode = mode;
-        this.updateSearchModeUI();
-        this.updateSearchPlaceholder();
-
-        // 处理搜索状态
-        if (this.searchTerm) {
-            if (mode === 'bookmark') {
-                this.renderBookmarkContent();
-            } else {
-                document.getElementById('bookmarkSections').innerHTML = '';
-                document.getElementById('emptyState').classList.add('hidden');
-            }
-        }
+        if (this.searchTerm) this.renderBookmarkContent();
     }
 
     /**
@@ -675,23 +665,16 @@ class MarkLauncher {
      */
     handleSearchInput(value) {
         this.searchTerm = value.trim();
-        const clearBtn = document.getElementById('clearSearch');
-        clearBtn.classList.toggle('hidden', !this.searchTerm);
-
-        if (this.searchMode === 'bookmark') {
-            this.renderBookmarkContent();
-        }
+        document.getElementById('clearSearch').classList.toggle('hidden', !this.searchTerm);
+        this.renderBookmarkContent();
     }
 
     /**
      * 清除搜索
      */
     clearSearch() {
-        this.searchTerm = '';
-        const searchInput = document.getElementById('searchInput');
-        searchInput.value = '';
-        document.getElementById('clearSearch').classList.add('hidden');
-        this.renderBookmarkContent();
+        document.getElementById('searchInput').value = '';
+        this.handleSearchInput('');
     }
 
     /**
@@ -714,19 +697,20 @@ class MarkLauncher {
      * 选择文件夹
      */
     selectFolder(folderId) {
+        const groupChanged = (this.currentFolderId ?? 'root') !== folderId;
         this.currentFolderId = folderId;
 
         // 更新导航状态
         document.querySelectorAll('.folder-nav-item').forEach(item => {
-            item.classList.remove('active');
+            const selected = item.dataset.folderId === folderId;
+            item.classList.toggle('active', selected);
+            item.querySelector('button').setAttribute('aria-current', String(selected));
         });
 
-        const activeItem = document.querySelector(`[data-folder-id="${folderId}"]`);
-        if (activeItem) {
-            activeItem.classList.add('active');
+        if (groupChanged) {
+            this.renderBookmarkContent();
+            this.animateGroupChange();
         }
-
-        this.renderBookmarkContent();
 
         const container = document.querySelector('.bookmark-content');
         if (container) {
@@ -735,41 +719,6 @@ class MarkLauncher {
 
         this.updateMobileBreadcrumb();
         this.closeMobileNavigationPanel();
-    }
-
-    /**
-     * 滚动到指定分组
-     */
-    scrollToSection(folderId) {
-        if (folderId === 'root') {
-            const container = document.querySelector('.bookmark-content');
-            if (container) {
-                this.smoothScroll(container, 0);
-            } else {
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-            return;
-        }
-
-        const section = document.getElementById(`section-${folderId}`);
-        if (!section) {
-            return;
-        }
-
-        const container = document.querySelector('.bookmark-content');
-        if (!container) {
-            section.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            return;
-        }
-
-        const computedStyle = window.getComputedStyle(section);
-        const scrollMarginTop = parseInt(computedStyle.scrollMarginTop, 10) || 0;
-        const sectionRect = section.getBoundingClientRect();
-        const containerRect = container.getBoundingClientRect();
-        const offsetWithinContainer = sectionRect.top - containerRect.top;
-        const targetY = Math.max(offsetWithinContainer + container.scrollTop - scrollMarginTop, 0);
-
-        this.smoothScroll(container, targetY);
     }
 
     /**
@@ -785,6 +734,7 @@ class MarkLauncher {
 
         const startY = container.scrollTop;
         const distance = targetY - startY;
+        if (distance === 0) return;
         const startTime = performance.now();
         const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 
@@ -824,29 +774,31 @@ class MarkLauncher {
         // 添加"全部"导航项
         let html = `
             <li class="folder-nav-item ${isAllActive ? 'active' : ''}" data-folder-id="root">
-                <div class="nav-item-content">
-                    <svg class="nav-folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
+                <button type="button" class="nav-item-content" aria-current="${isAllActive}">
+                    <svg class="nav-folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                        <rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.2"/>
+                        <rect x="3.5" y="14" width="6.5" height="6.5" rx="1.2"/><rect x="14" y="14" width="6.5" height="6.5" rx="1.2"/>
                     </svg>
                     <span class="nav-folder-name">${t('all_bookmarks')}</span>
                     <span class="nav-bookmark-count">${this.calculateTotalBookmarks(data)}</span>
-                </div>
+                </button>
             </li>
         `;
 
         // 添加文件夹导航
         data.folders.forEach(folder => {
             const isActive = this.currentFolderId === folder.id;
+            const title = this.escapeHtml(folder.title);
 
             html += `
-                <li class="folder-nav-item ${isActive ? 'active' : ''}" data-folder-id="${folder.id}">
-                    <div class="nav-item-content">
-                        <svg class="nav-folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+                <li class="folder-nav-item ${isActive ? 'active' : ''}" data-folder-id="${folder.id}" data-drop-folder="${folder.id}">
+                    <button type="button" class="nav-item-content" aria-current="${isActive}" title="${title}">
+                        <svg class="nav-folder-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 8V6a1.5 1.5 0 0 1 1.5-1.5H10l2.3 3H20A1.5 1.5 0 0 1 21.5 9v9.5A1.5 1.5 0 0 1 20 20H4.5A1.5 1.5 0 0 1 3 18.5V8z"/>
                         </svg>
-                        <span class="nav-folder-name">${this.escapeHtml(folder.title)}</span>
+                        <span class="nav-folder-name">${title}</span>
                         <span class="nav-bookmark-count">${folder.bookmarks.length}</span>
-                    </div>
+                    </button>
                 </li>
             `;
         });
@@ -854,8 +806,7 @@ class MarkLauncher {
         navigation.innerHTML = html;
 
         // 更新文件夹数量
-        const totalBookmarks = this.calculateTotalBookmarks(data);
-        document.getElementById('folderCount').textContent = totalBookmarks;
+        document.getElementById('folderCount').textContent = data.folders.length;
         this.updateMobileBreadcrumb();
     }
 
@@ -868,56 +819,69 @@ class MarkLauncher {
         return (data.bookmarks?.length || 0) + folderBookmarks;
     }
 
+    animateGroupChange() {
+        const content = document.querySelector('#bookmarkSections:not(:empty), #emptyState:not(.hidden)');
+        this.groupAnimation = content?.animate({
+            opacity: [0.4, 1],
+            transform: ['translateY(4px)', 'none']
+        }, {
+            duration: 200,
+            easing: 'ease-out'
+        });
+    }
+
     /**
      * 渲染书签内容
      */
     renderBookmarkContent() {
-        const bookmarkSections = document.getElementById('bookmarkSections');
+        this.groupAnimation?.cancel();
+        this.groupAnimation = null;
+        const container = document.getElementById('bookmarkSections');
         const emptyState = document.getElementById('emptyState');
-
-        // 如果是网络搜索模式且有搜索词，不显示书签，隐藏空状态
         if (this.searchMode === 'web' && this.searchTerm) {
-            bookmarkSections.innerHTML = '';
+            container.replaceChildren();
             emptyState.classList.add('hidden');
             return;
         }
 
         const data = this.getCurrentData();
-        let sections = [];
-        let hasContent = false;
+        let sections;
+        if (this.searchTerm) {
+            const bookmarks = this.filterBookmarks(data);
+            sections = bookmarks.length ? [{ id: 'search_results', title: t('search_results_title'), bookmarks }] : [];
+        } else {
+            sections = this.getVisibleSections(data).flatMap(section => this.groupSiblingBookmarks(section));
+        }
 
-        // 如果有搜索词，过滤书签
-        if (this.searchTerm && this.searchMode === 'bookmark') {
-            const filteredBookmarks = this.filterBookmarks(data);
-            hasContent = filteredBookmarks.length > 0;
+        container.classList.toggle('folder-view', sections.length === 1 &&
+            this.currentFolderId !== 'root' && sections[0].id === this.currentFolderId);
+        let next = container.firstElementChild;
+        for (const section of sections) {
+            const element = this.renderBookmarkSection(section);
+            if (element !== next) container.insertBefore(element, next);
+            next = element.nextElementSibling;
+        }
+        while (container.childElementCount > sections.length) container.lastElementChild.remove();
+        emptyState.classList.toggle('hidden', sections.length > 0);
+        if (!sections.length) this.updateEmptyState();
+    }
 
-            if (hasContent) {
-                sections = [{
-                    id: 'search_results',
-                    title: t('search_results_title'),
-                    bookmarks: filteredBookmarks
-                }];
+    groupSiblingBookmarks(section) {
+        const bookmarks = section.bookmarks;
+        const parentId = section.id === 'root' ? bookmarks[0].parentId : section.id;
+        if (bookmarks.every(bookmark => bookmark.parentId === parentId)) return [section];
+
+        const groups = new Map();
+        for (const bookmark of bookmarks) {
+            if (!groups.has(bookmark.parentId)) {
+                const path = bookmark.folderPath;
+                const title = path.length ? path.join(' › ') :
+                    section.title + ' · ' + t(bookmark.syncing ? 'account_folders' : 'device_folders');
+                groups.set(bookmark.parentId, { id: bookmark.parentId, title, bookmarks: [] });
             }
-        } else {
-            sections = this.getVisibleSections(data);
-            hasContent = sections.length > 0;
+            groups.get(bookmark.parentId).bookmarks.push(bookmark);
         }
-
-        // 根据是否有内容显示相应内容
-        if (!hasContent) {
-            // 没有内容时显示空状态
-            bookmarkSections.innerHTML = '';
-            emptyState.classList.remove('hidden');
-            this.updateEmptyState();
-        } else {
-            // 有内容时隐藏空状态并显示书签
-            emptyState.classList.add('hidden');
-            let html = sections.map(section => this.renderBookmarkSection(section)).join('');
-            bookmarkSections.innerHTML = html;
-
-            // 绑定书签事件
-            this.bindBookmarkEvents();
-        }
+        return [...groups.values()];
     }
 
     /**
@@ -925,7 +889,7 @@ class MarkLauncher {
      */
     filterBookmarks(data) {
         const searchTerm = this.searchTerm.toLowerCase();
-        const allBookmarks = this.getVisibleBookmarks(data);
+        const allBookmarks = this.getVisibleSections(data).flatMap(section => section.bookmarks);
 
         return allBookmarks.filter(bookmark =>
             bookmark.title.toLowerCase().includes(searchTerm) ||
@@ -937,214 +901,126 @@ class MarkLauncher {
     getVisibleSections(data) {
         if (this.currentFolderId && this.currentFolderId !== 'root') {
             const folder = data.folders.find(item => item.id === this.currentFolderId);
-
-            if (!folder || folder.bookmarks.length === 0) {
-                return [];
-            }
-
-            return [{
-                id: folder.id,
-                title: folder.title,
-                bookmarks: folder.bookmarks
-            }];
+            return folder?.bookmarks.length ? [folder] : [];
         }
 
-        const sections = [];
-
-        if (data.bookmarks.length > 0) {
-            sections.push({
-                id: 'root',
-                title: t('bookmarks_bar_title'),
-                bookmarks: data.bookmarks
-            });
+        const sections = data.folders.filter(folder => folder.bookmarks.length);
+        if (data.bookmarks.length) {
+            sections.unshift({ id: 'root', title: t(this.currentPrimaryTab), bookmarks: data.bookmarks });
         }
-
-        data.folders.forEach(folder => {
-            if (folder.bookmarks.length > 0) {
-                sections.push({
-                    id: folder.id,
-                    title: folder.title,
-                    bookmarks: folder.bookmarks
-                });
-            }
-        });
-
         return sections;
-    }
-
-    getVisibleBookmarks(data) {
-        if (this.currentFolderId && this.currentFolderId !== 'root') {
-            const folder = data.folders.find(item => item.id === this.currentFolderId);
-            return folder?.bookmarks ? [...folder.bookmarks] : [];
-        }
-
-        let allBookmarks = [...data.bookmarks];
-
-        data.folders.forEach(folder => {
-            allBookmarks = allBookmarks.concat(folder.bookmarks);
-        });
-
-        return allBookmarks;
     }
 
     /**
      * 渲染单个书签分组
      */
     renderBookmarkSection(section) {
-        const html = `
-            <div class="bookmark-section" id="section-${section.id}">
-                <div class="bookmark-section-header">
-                    <h2 class="bookmark-section-title">
-                        <svg class="bookmark-section-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
-                        </svg>
-                        ${this.escapeHtml(section.title)}
-                    </h2>
-                    <span class="bookmark-section-count">${section.bookmarks.length}</span>
-                </div>
-                <div class="bookmark-list">
-                    ${section.bookmarks.map(bookmark => this.renderBookmarkItem(bookmark)).join('')}
-                </div>
-            </div>
-        `;
+        const id = `section-${section.id}`;
+        const key = section.id === 'root' ? this.currentPrimaryTab : section.id;
+        const isSearch = section.id === 'search_results';
+        let element = isSearch ? document.getElementById(id) : this.sectionElements.get(key);
+        if (!element) {
+            element = document.createElement('div');
+            element.id = id;
+            element.className = 'bookmark-section';
+            element.innerHTML = `<div class="bookmark-section-header">
+                <h2 class="bookmark-section-title"></h2><span class="bookmark-section-count"></span>
+            </div>`;
+            this.watchFavicons(element);
+            if (!isSearch) this.sectionElements.set(key, element);
+        }
+        if (!isSearch) {
+            element.dataset.dropFolder = section.id === 'root' ? section.bookmarks[0].parentId : section.id;
+        }
+        const header = element.firstElementChild;
+        header.firstElementChild.textContent = section.title;
+        header.lastElementChild.textContent = section.bookmarks.length;
 
-        return html;
+        let last = header;
+        for (let i = 0; i < section.bookmarks.length; i += CARDS_PER_GRID) {
+            let list = last.nextElementSibling;
+            if (!list) {
+                list = document.createElement('div');
+                list.className = 'bookmark-list';
+                element.append(list);
+            }
+            this.updateBookmarkList(list, section.bookmarks.slice(i, i + CARDS_PER_GRID));
+            last = list;
+        }
+        while (last.nextElementSibling) last.nextElementSibling.remove();
+        return element;
+    }
+
+    updateBookmarkList(list, bookmarks) {
+        const previous = list.bookmarks ?? [];
+        list.bookmarks = bookmarks;
+        if (previous.length === bookmarks.length && previous.every((old, i) => {
+            const item = bookmarks[i];
+            return old === item || (old.id === item.id && old.parentId === item.parentId &&
+                old.title === item.title && old.url === item.url);
+        })) return;
+
+        list.style.setProperty('--card-count', bookmarks.length);
+        if (bookmarks.length < previous.length) {
+            const keep = new Set(bookmarks);
+            const retained = previous.filter(item => keep.has(item));
+            if (retained.length === bookmarks.length && retained.every((item, i) => item === bookmarks[i])) {
+                for (let i = previous.length - 1; i >= 0; i--) {
+                    if (!keep.has(previous[i])) list.children[i].remove();
+                }
+                return;
+            }
+        }
+        list.innerHTML = bookmarks.map(bookmark => this.renderBookmarkItem(bookmark)).join('');
     }
 
     /**
      * 渲染单个书签项
      */
     renderBookmarkItem(bookmark) {
-        const isPinned = this.isBookmarkedPinned(bookmark.url);
-        const pinnedClass = isPinned ? ' pinned' : '';
         const bookmarkTitle = this.escapeHtml(bookmark.title);
-
-        return `
-            <div class="bookmark-item${pinnedClass}" data-url="${bookmark.url}" data-id="${bookmark.id}" title="${bookmarkTitle}">
-                <div class="bookmark-favicon">
-                    <img src="${bookmark.favicon}" alt="${bookmarkTitle}" loading="lazy">
-                </div>
-                <div class="bookmark-info">
-                    <div class="bookmark-title">${bookmarkTitle}</div>
-                </div>
-            </div>
-        `;
+        const pageUrl = encodeURIComponent(bookmark.url);
+        return `<a class="bookmark-item" href="${this.escapeHtml(bookmark.url)}" data-id="${bookmark.id}" ` +
+            `data-parent-id="${bookmark.parentId}" title="${bookmarkTitle}" draggable="true" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">` +
+            `<span class="bookmark-favicon"><img src="/_favicon/?pageUrl=${pageUrl}&amp;size=32" alt="" loading="lazy" draggable="false"></span>` +
+            `<span class="bookmark-title">${bookmarkTitle}</span></a>`;
     }
 
-    /**
-     * 获取Chrome风格的默认favicon SVG
-     */
-    getDefaultFaviconSvg() {
-        // Chrome默认书签图标的SVG (直接内嵌)
-        return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZ3JhZDEiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdHlsZT0ic3RvcC1jb2xvcjojZjhmOWZhO3N0b3Atb3BhY2l0eToxIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0eWxlPSJzdG9wLWNvbG9yOiNlOWVjZWY7c3RvcC1vcGFjaXR5OjEiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSJ1cmwoI2dyYWQxKSIgc3Ryb2tlPSIjZGVlMmU2IiBzdHJva2Utd2lkdGg9IjAuNSIvPgogIDxyZWN0IHg9IjIiIHk9IjMiIHdpZHRoPSIxMiIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+CiAgPHJlY3QgeD0iMiIgeT0iNiIgd2lkdGg9IjEyIiBoZWlnaHQ9IjEiIHJ4PSIwLjUiIGZpbGw9IiM4NjhlOTYiLz4KICA8cmVjdCB4PSIyIiB5PSI5IiB3aWR0aD0iMTIiIGhlaWdodD0iMSIgcng9IjAuNSIgZmlsbD0iIzg2OGU5NiIvPgogIDxyZWN0IHg9IjIiIHk9IjEyIiB3aWR0aD0iOCIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+Cjwvc3ZnPg==';
+    watchFavicons(container) {
+        container.addEventListener('load', ({ target }) => {
+            if (!target.matches('.bookmark-favicon img')) return;
+            const card = target.closest('.bookmark-item');
+            requestIdleCallback(() => this.extractAndApplyColor(target, card));
+        }, true);
     }
 
-    /**
-     * 绑定书签事件
-     */
-    bindBookmarkEvents() {
-        document.querySelectorAll('.bookmark-item').forEach(item => {
-            this.bindBookmarkItemEvents(item);
-        });
-    }
-
-    bindBookmarkItemEvents(item) {
-        if (!item || item.dataset.eventsBound === 'true') {
-            return;
-        }
-        item.dataset.eventsBound = 'true';
-
-        // 应用图标颜色到卡片背景
-        this.applyFaviconColorToCard(item);
-
-        item.addEventListener('click', (e) => {
-            const url = item.dataset.url;
-            if (e.ctrlKey || e.metaKey) {
-                if (chrome.tabs && chrome.tabs.create) {
-                    chrome.tabs.create({ url });
-                } else {
-                    window.open(url, '_blank');
-                }
-            } else {
-                window.location.href = url;
-            }
-        });
-    }
-
-    /**
-     * 从图标提取主题色并应用到卡片背景
-     */
-    async applyFaviconColorToCard(item) {
-        const img = item.querySelector('.bookmark-favicon img');
-        if (!img) {
-            return;
-        }
-
-        // 如果图片还未加载完成，等待加载
-        if (!img.complete) {
-            img.addEventListener('load', () => this.extractAndApplyColor(img, item));
-            img.addEventListener('error', () => {
-                // 图片加载失败时，使用默认背景
-                console.warn('图标加载失败，使用默认背景');
-            });
-            return;
-        }
-
-        // 检查图片是否自然尺寸为0（可能是加载失败）
-        if (img.naturalWidth === 0 || img.naturalHeight === 0) {
-            console.warn('图标尺寸无效，使用默认背景');
-            return;
-        }
-
-        this.extractAndApplyColor(img, item);
-    }
-
-    /**
-     * 提取图片主色调并应用到卡片
-     */
     extractAndApplyColor(img, item) {
         try {
-            // 创建 canvas 来分析图片颜色
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d');
-
-            if (!ctx) {
-                console.warn('无法创建 canvas context');
+            const cachedColor = this.faviconColors.get(img.src);
+            if (cachedColor) {
+                item.style.setProperty('--favicon-color', cachedColor);
                 return;
             }
-
-            const size = 32; // 使用小尺寸进行分析，提高性能
-            canvas.width = size;
-            canvas.height = size;
-
-            // 绘制图片到 canvas
-            try {
-                ctx.drawImage(img, 0, 0, size, size);
-            } catch (e) {
-                // 可能是 CORS 问题
-                console.warn('绘制图片到 canvas 失败（可能是 CORS 问题）:', e);
-                return;
+            const size = 32;
+            if (!this.faviconContext) {
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = size;
+                this.faviconContext = canvas.getContext('2d', { willReadFrequently: true });
             }
-
-            // 获取图片数据
-            let imageData;
-            try {
-                imageData = ctx.getImageData(0, 0, size, size);
-            } catch (e) {
-                // CORS 错误
-                console.warn('获取图片数据失败（CORS 限制）:', e);
-                return;
-            }
-
-            const data = imageData.data;
+            const ctx = this.faviconContext;
+            if (!ctx) return;
+            ctx.clearRect(0, 0, size, size);
+            ctx.drawImage(img, 0, 0, size, size);
+            const { data } = ctx.getImageData(0, 0, size, size);
 
             // 统计颜色
             const colorCounts = {};
             let maxCount = 0;
-            let dominantColor = { r: 0, g: 0, b: 0 };
+            let dominantColor = { r: 128, g: 128, b: 128 };
 
             // 采样步长（跳过一些像素提高性能）
             const step = 4;
+            const quantize = val => Math.round(val / 16) * 16;
 
             for (let i = 0; i < data.length; i += 4 * step) {
                 const r = data[i];
@@ -1160,7 +1036,6 @@ class MarkLauncher {
                 if (brightness > 240 || brightness < 15) continue;
 
                 // 将颜色量化到相近的值（减少颜色数量）
-                const quantize = (val) => Math.round(val / 16) * 16;
                 const key = `${quantize(r)}-${quantize(g)}-${quantize(b)}`;
 
                 if (!colorCounts[key]) {
@@ -1174,16 +1049,13 @@ class MarkLauncher {
                 }
             }
 
-            // 如果没有找到合适的颜色，使用默认灰色
-            if (maxCount === 0) {
-                dominantColor = { r: 128, g: 128, b: 128 };
-            }
-
             // 应用颜色到卡片背景变量，交给 CSS 统一混合
             const rgbColor = `rgba(${dominantColor.r}, ${dominantColor.g}, ${dominantColor.b}, 0.18)`;
+            this.faviconColors.set(img.src, rgbColor);
             item.style.setProperty('--favicon-color', rgbColor);
 
         } catch (error) {
+            this.faviconContext = null;
             console.error('提取图标颜色失败:', error);
             // 出错时使用默认背景（不做任何操作）
         }
@@ -1196,6 +1068,9 @@ class MarkLauncher {
         const emptyState = document.getElementById('emptyState');
         const titleElement = emptyState.querySelector('h3');
         const descElement = emptyState.querySelector('p');
+        const action = document.getElementById('emptyAction');
+        action.textContent = t(this.searchTerm ? 'clear_search' : 'bookmarks_manager');
+        action.hidden = false;
 
         if (this.searchMode === 'bookmark' && this.searchTerm) {
             titleElement.textContent = t('no_matching_bookmarks');
@@ -1211,11 +1086,7 @@ class MarkLauncher {
      */
     showLoading(show) {
         const loadingOverlay = document.getElementById('loadingOverlay');
-        if (show) {
-            loadingOverlay.classList.remove('hidden');
-        } else {
-            loadingOverlay.classList.add('hidden');
-        }
+        loadingOverlay.classList.toggle('hidden', !show);
     }
 
     /**
@@ -1227,6 +1098,7 @@ class MarkLauncher {
 
         bookmarkSections.innerHTML = '';
         emptyState.classList.remove('hidden');
+        document.getElementById('emptyAction').hidden = true;
         emptyState.querySelector('h3').textContent = t('error_title');
         emptyState.querySelector('p').textContent = message;
     }
@@ -1235,114 +1107,42 @@ class MarkLauncher {
      * HTML转义
      */
     escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    /**
-     * 打开下载页面
-     */
-    openDownloadPage() {
-        if (chrome.tabs && chrome.tabs.create) {
-            chrome.tabs.create({
-                url: 'chrome://downloads'
-            });
-        } else {
-            window.open('chrome://downloads', '_blank');
-        }
-    }
-
-    /**
-     * 打开历史记录页面
-     */
-    openHistoryPage() {
-        if (chrome.tabs && chrome.tabs.create) {
-            chrome.tabs.create({
-                url: 'chrome://history'
-            });
-        } else {
-            window.open('chrome://history', '_blank');
-        }
-    }
-
-    /**
-     * 打开书签管理器页面
-     */
-    openBookmarksPage() {
-        if (chrome.tabs && chrome.tabs.create) {
-            chrome.tabs.create({
-                url: 'chrome://bookmarks'
-            });
-        } else {
-            window.open('chrome://bookmarks', '_blank');
-        }
-    }
-
-    /**
-     * 打开扩展管理页面
-     */
-    openExtensionsPage() {
-        if (chrome.tabs && chrome.tabs.create) {
-            chrome.tabs.create({
-                url: 'chrome://extensions'
-            });
-        } else {
-            window.open('chrome://extensions', '_blank');
-        }
+        return String(text ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
 
     /**
      * 加载设置
      */
     async loadSettings() {
-        return new Promise((resolve) => {
-            chrome.storage.sync.get(['marklauncher_settings'], (result) => {
-                if (result.marklauncher_settings) {
-                    this.settings = { ...this.settings, ...result.marklauncher_settings };
-                }
-                resolve();
-            });
-        });
+        try {
+            const { marklauncher_settings } = await chrome.storage.sync.get('marklauncher_settings');
+            Object.assign(this.settings, marklauncher_settings);
+        } catch (error) {
+            this.showNotification(t('sync_network_error', error.message), 'warning');
+        }
     }
 
     /**
      * 保存设置
      */
-    async saveSettings(options = {}) {
-        const silent = typeof options === 'boolean' ? options : !!options.silent;
-
-        return new Promise((resolve) => {
-            chrome.storage.sync.set({ marklauncher_settings: this.settings }, () => {
-                if (chrome.runtime.lastError) {
-                    console.error('保存设置失败:', chrome.runtime.lastError);
-                } else {
-                    if (!silent) {
-                        this.showToast(t('settings_saved'));
-                    }
-                }
-                resolve();
-            });
-        });
+    async saveSettings() {
+        try {
+            await chrome.storage.sync.set({ marklauncher_settings: this.settings });
+            this.showNotification(t('settings_saved'), 'success', 2000);
+        } catch (error) {
+            this.showNotification(t('sync_network_error', error.message), 'warning');
+        }
     }
 
     /**
      * 打开设置弹窗
      */
     openSettingsModal() {
-        const modal = document.getElementById('settingsModal');
-        modal.classList.add('show');
-
-        const themeRadio = document.querySelector(`input[name="themePreference"][value="${this.settings.theme}"]`);
-        if (themeRadio) {
-            themeRadio.checked = true;
-        }
-
-        // 更新设置面板中的国际化文本
-        this.updateI18nElements();
-        this.highlightActiveThemeOption(this.settings.theme);
-
-        this.bindSettingsEvents();
+        document.getElementById('settingsModal').classList.add('show');
     }
 
     /**
@@ -1415,111 +1215,8 @@ class MarkLauncher {
         const searchInput = document.getElementById('searchInput');
         if (!searchInput) return;
 
-        // 根据当前搜索模式更新提示词
-        if (this.searchMode === 'bookmark') {
-            searchInput.placeholder = t('search_bookmarks');
-        } else {
-            // 使用浏览器默认搜索引擎
-            searchInput.placeholder = t('search_web');
-        }
-    }
-
-    /**
-     * 更新搜索模式按钮文本
-     */
-    
-    /**
-     * 显示提示消息
-     */
-    showToast(message, duration = 2000) {
-        const existingToast = document.querySelector('.toast');
-        if (existingToast) {
-            existingToast.remove();
-        }
-
-        const toast = document.createElement('div');
-        toast.className = 'toast';
-        toast.textContent = message;
-
-        // 使用样式类而不是内联样式
-        toast.style.cssText = `
-            position: fixed;
-            top: 80px;
-            right: 24px;
-            background: rgba(33, 37, 41, 0.95);
-            color: white;
-            padding: 8px 16px;
-            border-radius: 6px;
-            font-size: 13px;
-            font-weight: 500;
-            z-index: 10000;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-            max-width: 300px;
-            word-wrap: break-word;
-        `;
-
-        // 添加动画样式
-        const style = document.createElement('style');
-        style.textContent = `
-            .toast {
-                animation: toastSlideIn 0.3s ease-out;
-                opacity: 0;
-                transform: translateY(-10px);
-            }
-
-            @keyframes toastSlideIn {
-                from {
-                    opacity: 0;
-                    transform: translateY(-10px);
-                }
-                to {
-                    opacity: 1;
-                    transform: translateY(0);
-                }
-            }
-
-            .toast.hiding {
-                animation: toastSlideOut 0.3s ease-out forwards;
-            }
-
-            @keyframes toastSlideOut {
-                from {
-                    opacity: 1;
-                    transform: translateY(0);
-                }
-                to {
-                    opacity: 0;
-                    transform: translateY(-10px);
-                }
-            }
-        `;
-
-        // 移除旧的样式（如果存在）
-        const oldStyles = document.querySelectorAll('style[data-toast]');
-        oldStyles.forEach(oldStyle => oldStyle.remove());
-
-        style.setAttribute('data-toast', 'true');
-        document.head.appendChild(style);
-
-        document.body.appendChild(toast);
-
-        // 触发动画
-        requestAnimationFrame(() => {
-            toast.classList.remove('hiding');
-        });
-
-        // 自动隐藏
-        setTimeout(() => {
-            toast.classList.add('hiding');
-            setTimeout(() => {
-                if (toast.parentNode) {
-                    toast.remove();
-                }
-                if (style.parentNode) {
-                    style.remove();
-                }
-            }, 300);
-        }, duration);
+        searchInput.placeholder = t(this.searchMode === 'bookmark' ? 'search_bookmarks' : 'search_web');
+        searchInput.setAttribute('aria-label', searchInput.placeholder);
     }
 
     // ========== 通知系统 ==========
@@ -1552,7 +1249,7 @@ class MarkLauncher {
             <div class="notification-content">
                 <div class="notification-message">${this.escapeHtml(message)}</div>
             </div>
-            <button class="notification-close">
+            <button class="notification-close" aria-label="${this.escapeHtml(t('close'))}">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <line x1="18" y1="6" x2="6" y2="18"></line>
                     <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -1596,30 +1293,19 @@ class MarkLauncher {
      * 加载置顶书签数据
      */
     async loadPinnedBookmarks() {
-        return new Promise((resolve) => {
-            if (!chrome || !chrome.storage || !chrome.storage.sync) {
-                console.error('Chrome Storage API 不可用');
-                // 显示警告通知
-                setTimeout(() => {
-                    this.showNotification('置顶数据无法加载：Chrome 同步功能不可用', 'warning');
-                }, 1000);
-                resolve();
-                return;
-            }
-
-            chrome.storage.sync.get(['marklauncher_pinned_bookmarks'], (result) => {
-                if (chrome.runtime.lastError) {
-                    console.error('加载置顶书签失败:', chrome.runtime.lastError);
-                    // 显示错误通知
-                    setTimeout(() => {
-                        this.showNotification('置顶数据加载失败：' + chrome.runtime.lastError.message, 'error');
-                    }, 1000);
-                } else if (result.marklauncher_pinned_bookmarks) {
-                    this.pinnedBookmarks = result.marklauncher_pinned_bookmarks;
-                }
-                resolve();
-            });
+        let receivedChange = false;
+        chrome.storage.onChanged.addListener((changes, area) => {
+            if (area !== 'sync' || !changes[PINNED_STORAGE_KEY]) return;
+            const entries = changes[PINNED_STORAGE_KEY].newValue ?? [];
+            if (!Array.isArray(entries)) return;
+            receivedChange = true;
+            this.applyPinnedBookmarks(this.resolvePinnedUrls(entries));
         });
+        const initial = await this.updatePinnedBookmarks();
+        // 读取期间若收到了更新，保留事件带来的列表。
+        if (!receivedChange) {
+            this.pinnedBookmarks = initial ?? this.resolvePinnedUrls(this.loadPinnedBookmarksFromLocalStorage());
+        }
     }
 
     /**
@@ -1627,58 +1313,65 @@ class MarkLauncher {
      */
     loadPinnedBookmarksFromLocalStorage() {
         try {
-            const saved = localStorage.getItem('marklauncher_pinned_bookmarks');
-            if (saved) {
-                this.pinnedBookmarks = JSON.parse(saved);
-            }
-        } catch (localError) {
-            console.error('从localStorage加载置顶书签失败:', localError);
-            this.pinnedBookmarks = [];
+            const saved = JSON.parse(localStorage.getItem(PINNED_STORAGE_KEY));
+            return Array.isArray(saved) ? saved : [];
+        } catch (error) {
+            console.error('从localStorage加载置顶书签失败:', error);
+            return [];
         }
     }
 
-    /**
-     * 保存置顶书签数据
-     */
-    async savePinnedBookmarks() {
-        return new Promise((resolve) => {
-            if (!chrome || !chrome.storage || !chrome.storage.sync) {
-                console.error('Chrome Storage API 不可用');
-                this.showNotification('置顶数据无法保存：Chrome 同步功能不可用', 'error');
-                resolve();
-                return;
-            }
-
-            chrome.storage.sync.set({ marklauncher_pinned_bookmarks: this.pinnedBookmarks }, () => {
-                if (chrome.runtime.lastError) {
-                    console.error('保存置顶书签失败:', chrome.runtime.lastError);
-                    // 显示错误通知，但不自动降级到localStorage
-                    let errorMsg = '置顶数据同步失败';
-                    if (chrome.runtime.lastError.message) {
-                        if (chrome.runtime.lastError.message.includes('QUOTA')) {
-                            errorMsg = '同步存储空间不足';
-                        } else {
-                            errorMsg = '置顶数据同步失败：' + chrome.runtime.lastError.message;
-                        }
-                    }
-                    this.showNotification(errorMsg + '，请检查网络连接或登录 Chrome 账户', 'warning');
-                } else {
-                    // 保存成功，显示成功提示
-                    // this.showNotification('置顶数据已同步', 'success', 2000);
-                }
-                resolve();
-            });
-        });
+    async readSyncedPins() {
+        const result = await chrome.storage.sync.get(PINNED_STORAGE_KEY);
+        const pins = result[PINNED_STORAGE_KEY] ?? [];
+        if (!Array.isArray(pins)) throw new Error('置顶列表格式无效');
+        return pins;
     }
 
-    /**
-     * 保存置顶书签到localStorage
-     */
-    savePinnedBookmarksToLocalStorage() {
+    resolvePinnedUrls(entries) {
+        if (!entries.some(isLegacyBookmarkId)) return [...new Set(entries)];
+        const urlsById = new Map(this.getAllBookmarks().map(bookmark => [bookmark.id, bookmark.url]));
+        return [...new Set(entries.map(entry => urlsById.get(String(entry)) ?? entry))];
+    }
+
+    applyPinnedBookmarks(pins) {
+        if (this.pinnedBookmarks.length === pins.length &&
+            pins.every((url, index) => url === this.pinnedBookmarks[index])) {
+            return;
+        }
+
+        this.pinnedBookmarks = pins;
+        this.renderPinnedSection();
+    }
+
+    async updatePinnedBookmarks(change) {
+        let current;
         try {
-            localStorage.setItem('marklauncher_pinned_bookmarks', JSON.stringify(this.pinnedBookmarks));
-        } catch (localError) {
-            console.error('保存置顶书签到localStorage失败:', localError);
+            return await navigator.locks.request(PINNED_STORAGE_KEY, async () => {
+                const saved = await this.readSyncedPins();
+                const local = this.loadPinnedBookmarksFromLocalStorage();
+                // 旧版备用 ID 属于本机。未解析的 ID 留在原处，避免其他设备将其匹配到不同网址。
+                const localPins = this.resolvePinnedUrls(local);
+                const pendingLocal = localPins.filter(isLegacyBookmarkId);
+                current = this.resolvePinnedUrls(saved.concat(localPins.filter(entry => !isLegacyBookmarkId(entry))));
+
+                const next = change ? change(current) : current;
+                if (saved.length !== next.length || saved.some((entry, index) => entry !== next[index])) {
+                    await chrome.storage.sync.set({ [PINNED_STORAGE_KEY]: next });
+                }
+                if (pendingLocal.length < local.length) {
+                    if (pendingLocal.length) localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pendingLocal));
+                    else localStorage.removeItem(PINNED_STORAGE_KEY);
+                }
+                return next;
+            });
+        } catch (error) {
+            console.error('更新置顶书签失败:', error);
+            const message = error.message.includes('QUOTA')
+                ? t('sync_quota_error')
+                : t('sync_network_error', error.message);
+            this.showNotification(message, 'warning');
+            return current;
         }
     }
 
@@ -1687,16 +1380,7 @@ class MarkLauncher {
      * @param {string} bookmarkUrl - 书签URL
      */
     async pinBookmark(bookmarkUrl) {
-        if (!this.pinnedBookmarks.includes(bookmarkUrl)) {
-            this.pinnedBookmarks.push(bookmarkUrl);
-            await this.savePinnedBookmarks();
-            this.renderPinnedSection();
-            // 通过URL找到对应的书签ID并刷新
-            const bookmark = this.getBookmarkByUrl(bookmarkUrl);
-            if (bookmark) {
-                this.refreshBookmarkItem(bookmark.id);
-            }
-        }
+        await this.updatePinnedBookmarks(pins => pins.includes(bookmarkUrl) ? pins : [...pins, bookmarkUrl]);
     }
 
     /**
@@ -1704,17 +1388,7 @@ class MarkLauncher {
      * @param {string} bookmarkUrl - 书签URL
      */
     async unpinBookmark(bookmarkUrl) {
-        const index = this.pinnedBookmarks.indexOf(bookmarkUrl);
-        if (index > -1) {
-            this.pinnedBookmarks.splice(index, 1);
-            await this.savePinnedBookmarks();
-            this.renderPinnedSection();
-            // 通过URL找到对应的书签ID并刷新
-            const bookmark = this.getBookmarkByUrl(bookmarkUrl);
-            if (bookmark) {
-                this.refreshBookmarkItem(bookmark.id);
-            }
-        }
+        await this.updatePinnedBookmarks(pins => pins.filter(url => url !== bookmarkUrl));
     }
 
     /**
@@ -1726,62 +1400,26 @@ class MarkLauncher {
     }
 
     /**
-     * 通过URL获取书签
-     * @param {string} url - 书签URL
-     */
-    getBookmarkByUrl(url) {
-        const allBookmarks = this.getAllBookmarks();
-        return allBookmarks.find(bookmark => bookmark.url === url) || null;
-    }
-
-    /**
      * 获取所有置顶书签的完整信息
      */
     getPinnedBookmarksData() {
-        const allBookmarks = this.getAllBookmarks();
-        return this.pinnedBookmarks
-            .map(url => allBookmarks.find(bookmark => bookmark.url === url))
-            .filter(bookmark => bookmark !== undefined); // 过滤掉可能已删除的书签
+        if (!this.pinnedBookmarks.length) return [];
+        const byUrl = new Map();
+        for (const bookmark of this.getAllBookmarks()) {
+            if (!byUrl.has(bookmark.url)) byUrl.set(bookmark.url, bookmark);
+        }
+        return this.pinnedBookmarks.map(url => byUrl.get(url)).filter(Boolean);
     }
 
     /**
      * 获取所有书签（包括书签栏和其他书签）
      */
     getAllBookmarks() {
-        let allBookmarks = [...this.bookmarksBarData.bookmarks, ...this.otherBookmarksData.bookmarks];
-
-        // 添加所有文件夹中的书签
-        this.bookmarksBarData.folders.forEach(folder => {
-            allBookmarks.push(...folder.bookmarks);
-        });
-
-        this.otherBookmarksData.folders.forEach(folder => {
-            allBookmarks.push(...folder.bookmarks);
-        });
-
-        return allBookmarks;
-    }
-
-    getBookmarkById(bookmarkId) {
-        return this.getAllBookmarks().find(bookmark => bookmark.id === bookmarkId) || null;
-    }
-
-    refreshBookmarkItem(bookmarkId) {
-        const existingItem = document.querySelector(`.bookmark-item[data-id="${bookmarkId}"]`);
-        if (!existingItem) {
-            return;
-        }
-
-        const bookmarkData = this.getBookmarkById(bookmarkId);
-        if (!bookmarkData) {
-            return;
-        }
-
-        const temp = document.createElement('div');
-        temp.innerHTML = this.renderBookmarkItem(bookmarkData).trim();
-        const newItem = temp.firstElementChild;
-        existingItem.replaceWith(newItem);
-        this.bindBookmarkItemEvents(newItem);
+        return this.bookmarksBarData.bookmarks.concat(
+            this.otherBookmarksData.bookmarks,
+            this.bookmarksBarData.folders.flatMap(folder => folder.bookmarks),
+            this.otherBookmarksData.folders.flatMap(folder => folder.bookmarks)
+        );
     }
 
     /**
@@ -1790,24 +1428,15 @@ class MarkLauncher {
     renderPinnedSection() {
         const pinnedSection = document.getElementById('pinnedSection');
         const pinnedList = document.getElementById('pinnedList');
+        const focusedId = pinnedList.querySelector('.bookmark-item:focus')?.dataset.id;
         const pinnedCount = document.getElementById('pinnedCount');
 
         const pinnedBookmarksData = this.getPinnedBookmarksData();
 
-        if (pinnedBookmarksData.length === 0) {
-            pinnedSection.style.display = 'none';
-            pinnedCount.textContent = '0';
-            pinnedList.innerHTML = '';
-            return;
-        }
-
-        pinnedSection.style.display = 'block';
+        pinnedSection.style.display = pinnedBookmarksData.length ? 'block' : 'none';
         pinnedCount.textContent = pinnedBookmarksData.length;
-
-        pinnedList.innerHTML = pinnedBookmarksData
-            .map(bookmark => this.renderBookmarkItem(bookmark))
-            .join('');
-        this.bindBookmarkEvents();
+        this.updateBookmarkList(pinnedList, pinnedBookmarksData);
+        if (focusedId) pinnedList.querySelector(`[data-id="${CSS.escape(focusedId)}"]`)?.focus();
     }
 
     /**
@@ -1819,7 +1448,7 @@ class MarkLauncher {
         const unpinAction = contextMenu.querySelector('[data-action="unpin"]');
 
         this.contextMenuTarget = bookmarkItem;
-        const bookmarkUrl = bookmarkItem.dataset.url;
+        const bookmarkUrl = bookmarkItem.getAttribute('href');
         const isPinned = this.isBookmarkedPinned(bookmarkUrl);
 
         // 根据置顶状态显示/隐藏对应选项
@@ -1833,6 +1462,7 @@ class MarkLauncher {
 
         // 确保菜单不会超出视窗
         this.adjustContextMenuPosition(contextMenu);
+        contextMenu.querySelector('[data-action="move_bookmark"]').focus({ preventScroll: true });
     }
 
     /**
@@ -1840,6 +1470,9 @@ class MarkLauncher {
      */
     hideContextMenu() {
         const contextMenu = document.getElementById('contextMenu');
+        if (contextMenu.contains(document.activeElement) && this.contextMenuTarget?.isConnected) {
+            this.contextMenuTarget.focus({ preventScroll: true });
+        }
         contextMenu.style.display = 'none';
         this.contextMenuTarget = null;
     }
@@ -1884,8 +1517,8 @@ class MarkLauncher {
     handleContextMenuClick(action) {
         if (!this.contextMenuTarget) return;
 
-        const bookmarkUrl = this.contextMenuTarget.dataset.url;
-        const bookmarkTitle = this.contextMenuTarget.querySelector('.bookmark-title')?.textContent || '未知网站';
+        const bookmarkUrl = this.contextMenuTarget.getAttribute('href');
+        const bookmarkTitle = this.contextMenuTarget.title;
 
         switch (action) {
             case 'open_new_tab':
@@ -1907,9 +1540,58 @@ class MarkLauncher {
             case 'qrcode':
                 this.showQRCodeModal(bookmarkUrl, bookmarkTitle);
                 break;
+            case 'move_bookmark':
+                this.showMoveDialog(this.contextMenuTarget).catch(error => this.showBookmarkError(error));
+                break;
+            case 'delete_bookmark':
+                if (window.confirm(t('confirm_delete_bookmark', bookmarkTitle))) {
+                    this.deleteBookmark(this.contextMenuTarget.dataset.id, bookmarkUrl)
+                        .catch(error => this.showBookmarkError(error));
+                }
+                break;
         }
 
         this.hideContextMenu();
+    }
+
+    async deleteBookmark(id, url) {
+        await chrome.bookmarks.remove(id);
+        if (this.isBookmarkedPinned(url) && !(await chrome.bookmarks.search({ url })).length) {
+            await this.unpinBookmark(url);
+        }
+    }
+
+    async showMoveDialog(item, rootType) {
+        const [tree] = await chrome.bookmarks.getTree();
+        const dialog = document.getElementById('moveBookmarkDialog');
+        const list = document.getElementById('moveFolders');
+        list.replaceChildren();
+        const appendFolder = (folder, path) => {
+            if (folder.unmodifiable) return;
+            const button = document.createElement('button');
+            button.type = 'submit';
+            button.value = folder.id;
+            button.textContent = path;
+            button.disabled = folder.id === item.dataset.parentId;
+            list.appendChild(button);
+            for (const child of folder.children || []) {
+                if (!child.url) appendFolder(child, path + ' › ' + (child.title || t('unnamed_folder')));
+            }
+        };
+
+        for (const root of tree.children) {
+            const type = bookmarkRootType(root);
+            if (type !== 'bookmarks-bar' && type !== 'other') continue;
+            if (rootType && type !== rootType) continue;
+            let name = root.title || t(type === 'other' ? 'other_bookmarks' : 'bookmarks_bar');
+            if (tree.children.some(other => other !== root && bookmarkRootType(other) === type)) {
+                name += ' · ' + t(root.syncing ? 'account_folders' : 'device_folders');
+            }
+            appendFolder(root, name);
+        }
+        dialog.dataset.bookmarkId = item.dataset.id;
+        document.getElementById('moveBookmarkTitle').textContent = item.title;
+        dialog.showModal();
     }
 
     // ========== 二维码分享功能 ==========
@@ -1918,29 +1600,10 @@ class MarkLauncher {
      * 显示二维码分享弹窗
      */
     showQRCodeModal(url, title) {
-        const modal = document.getElementById('qrcodeModal');
-        const qrcodeCanvas = document.getElementById('qrcodeCanvas');
-        const titleElement = document.getElementById('qrcodeTitle');
-
-        // 设置网站标题
-        titleElement.textContent = title;
-
-        // 清空之前的二维码
-        qrcodeCanvas.innerHTML = '';
-
-        // 生成二维码
-        this.generateQRCode(url, qrcodeCanvas);
-
-        // 显示弹窗
-        modal.style.display = 'block';
-
-        // 触发重排以启动动画
-        setTimeout(() => {
-            modal.classList.add('show');
-        }, 10);
-
-        // 绑定事件
-        this.bindQRCodeEvents(url);
+        document.getElementById('qrcodeTitle').textContent = title;
+        this.generateQRCode(url, document.getElementById('qrcodeCanvas'));
+        document.getElementById('copyLinkBtn').onclick = () => this.copyToClipboard(url);
+        document.getElementById('qrcodeModal').classList.add('show');
     }
 
     /**
@@ -1948,132 +1611,25 @@ class MarkLauncher {
      */
     generateQRCode(text, container) {
         try {
-            console.log('开始生成二维码:', text);
-            container.innerHTML = '<p style="color: var(--text-secondary); text-align: center;">正在生成二维码...</p>';
-
-            // 检查qrcode-generator库是否加载
-            if (typeof qrcode === 'undefined') {
-                console.error('qrcode-generator库未加载');
-                this.generateQRCodeFallback(text, container);
-                return;
-            }
-
-            // 使用本地qrcode-generator库生成二维码
-            const typeNumber = 0; // 自动检测版本
-            const errorCorrectionLevel = 'H'; // 高容错级别
-            const qr = qrcode(typeNumber, errorCorrectionLevel);
+            const qr = qrcode(0, 'H');
             qr.addData(text);
             qr.make();
-
-            // 创建二维码显示区域
-            const qrContainer = document.createElement('div');
-            qrContainer.style.cssText = 'display: inline-block; padding: 16px; background: white; border-radius: 8px; border: 1px solid var(--border-color);';
-
-            const qrSize = 200;
-            const cellSize = Math.floor(qrSize / qr.getModuleCount());
-            const actualSize = cellSize * qr.getModuleCount();
-
-            // 创建canvas来绘制二维码
-            const canvas = document.createElement('canvas');
-            const ctx = canvas.getContext('2d');
-            canvas.width = actualSize;
-            canvas.height = actualSize;
-
-            // 绘制二维码
-            for (let row = 0; row < qr.getModuleCount(); row++) {
-                for (let col = 0; col < qr.getModuleCount(); col++) {
-                    ctx.fillStyle = qr.isDark(row, col) ? '#000000' : '#FFFFFF';
-                    ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
-                }
-            }
-
-            qrContainer.appendChild(canvas);
-
-            container.innerHTML = '';
-            container.appendChild(qrContainer);
-            console.log('二维码生成成功');
-
+            const image = document.createElement('img');
+            image.alt = t('qrcode_share');
+            const cellSize = Math.max(1, Math.floor(232 / (qr.getModuleCount() + 8)));
+            image.src = qr.createDataURL(cellSize);
+            container.replaceChildren(image);
         } catch (error) {
-            console.error('生成二维码异常:', error);
-            this.generateQRCodeFallback(text, container);
+            console.error('生成二维码失败:', error);
+            container.textContent = t('qrcode_failed');
         }
     }
 
-    /**
-     * 备用二维码生成方案
-     */
-    generateQRCodeFallback(text, container) {
-        try {
-            container.innerHTML = `
-                <div style="text-align: center; padding: 20px;">
-                    <div style="background: linear-gradient(45deg, #e0e0e0 25%, #ffffff 25%, #ffffff 50%, #e0e0e0 50%, #e0e0e0 75%, #ffffff 75%, #ffffff);
-                        background-size: 20px 20px;
-                        width: 200px;
-                        height: 200px;
-                        border: 2px solid #ccc;
-                        border-radius: 8px;
-                        margin: 0 auto 16px;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        flex-direction: column;
-                        padding: 10px;
-                        box-sizing: border-box;
-                    ">
-                        <div style="font-size: 32px; margin-bottom: 8px;">📱</div>
-                        <div style="font-size: 14px; color: #666; text-align: center; line-height: 1.4;">
-                            二维码生成失败<br>
-                            请手动复制链接
-                        </div>
-                    </div>
-                </div>
-            `;
-        } catch (error) {
-            console.error('备用二维码生成失败:', error);
-            container.innerHTML = '<p style="color: var(--text-secondary); text-align: center;">二维码生成失败</p>';
-        }
-    }
-
-    
     /**
      * 隐藏二维码弹窗
      */
     hideQRCodeModal() {
-        const modal = document.getElementById('qrcodeModal');
-        modal.classList.remove('show');
-
-        setTimeout(() => {
-            modal.style.display = 'none';
-        }, 300);
-    }
-
-    /**
-     * 绑定二维码弹窗事件
-     */
-    bindQRCodeEvents(url) {
-        // 清除之前的事件监听器
-        const closeBtn = document.getElementById('closeQrcodeBtn');
-        const overlay = document.querySelector('.qrcode-overlay');
-        const copyBtn = document.getElementById('copyLinkBtn');
-
-        // 移除之前的监听器（如果存在）
-        closeBtn.onclick = null;
-        overlay.onclick = null;
-        copyBtn.onclick = null;
-
-        // 关闭按钮
-        closeBtn.onclick = () => this.hideQRCodeModal();
-
-        // 点击遮罩层关闭
-        overlay.onclick = () => this.hideQRCodeModal();
-
-        // 复制链接按钮
-        copyBtn.onclick = (e) => {
-            e.stopPropagation(); // 阻止事件冒泡
-            this.copyToClipboard(url);
-        };
-
-        // ESC 键关闭已由全局键盘事件处理
+        document.getElementById('qrcodeModal').classList.remove('show');
     }
 
     /**
@@ -2117,58 +1673,13 @@ class MarkLauncher {
         }
     }
 
-    /**
-     * 静默复制到剪贴板（不显示提示）
-     */
-    copyToClipboardSilent(text) {
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(text).catch(() => {
-                    this.fallbackCopyToClipboardSilent(text);
-                });
-            } else {
-                this.fallbackCopyToClipboardSilent(text);
-            }
-        } catch (error) {
-            console.error('静默复制失败:', error);
-            this.fallbackCopyToClipboardSilent(text);
-        }
-    }
-
-    /**
-     * 静默降级复制方案
-     */
-    fallbackCopyToClipboardSilent(text) {
-        try {
-            const textArea = document.createElement('textarea');
-            textArea.value = text;
-            textArea.style.position = 'fixed';
-            textArea.style.left = '-999999px';
-            textArea.style.top = '-999999px';
-            document.body.appendChild(textArea);
-            textArea.focus();
-            textArea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textArea);
-        } catch (error) {
-            console.error('静默降级复制失败:', error);
-        }
-    }
-
-    /**
-     * 获取默认favicon SVG
-     */
-    getDefaultFaviconSvg() {
-        return 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZ3JhZDEiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdHlsZT0ic3RvcC1jb2xvcjojZjhmOWZhO3N0b3Atb3BhY2l0eToxIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0eWxlPSJzdG9wLWNvbG9yOiNlOWVjZWY7c3RvcC1vcGFjaXR5OjEiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSJ1cmwoI2dyYWQxKSIgc3Ryb2tlPSIjZGVlMmU2IiBzdHJva2Utd2lkdGg9IjAuNSIvPgogIDxyZWN0IHg9IjIiIHk9IjMiIHdpZHRoPSIxMiIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+CiAgPHJlY3QgeD0iMiIgeT0iNiIgd2lkdGg9IjEyIiBoZWlnaHQ9IjEiIHJ4PSIwLjUiIGZpbGw9IiM4NjhlOTYiLz4KICA8cmVjdCB4PSIyIiB5PSI5IiB3aWR0aD0iMTIiIGhlaWdodD0iMSIgcng9IjAuNSIgZmlsbD0iIzg2OGU5NiIvPgogIDxyZWN0IHg9IjIiIHk9IjEyIiB3aWR0aD0iOCIgaGVpZ2h0PSIxIiByeD0iMC41IiBmaWxsPSIjODY4ZTk2Ii8+Cjwvc3ZnPg==';
-    }
-
     // ========== 主题与显示设置 ==========
 
     initTheme() {
         this.applyTheme(this.settings.theme || 'system');
 
         if (this.themeMediaQuery) {
-            const handler = (event) => {
+            const handler = () => {
                 if (this.settings.theme === 'system') {
                     this.applyTheme('system');
                 }
@@ -2179,8 +1690,6 @@ class MarkLauncher {
             } else if (this.themeMediaQuery.addListener) {
                 this.themeMediaQuery.addListener(handler);
             }
-
-            this.themeMediaChangeHandler = handler;
         }
     }
 
@@ -2195,17 +1704,7 @@ class MarkLauncher {
         this.settings.theme = preference;
         const resolvedTheme = this.getResolvedTheme(preference);
         document.documentElement.setAttribute('data-theme', resolvedTheme);
-        document.documentElement.setAttribute('data-theme-preference', preference);
-        this.updateThemeButton(preference, resolvedTheme);
         this.highlightActiveThemeOption(preference);
-    }
-
-    updateThemeButton(preference, resolvedTheme) {
-        const toggleBtn = document.getElementById('themeToggleBtn');
-        if (!toggleBtn) return;
-        toggleBtn.dataset.themePreference = preference;
-        toggleBtn.setAttribute('aria-expanded', 'false');
-        toggleBtn.classList.toggle('dark-active', resolvedTheme === 'dark');
     }
 
     highlightActiveThemeOption(preference) {
@@ -2215,253 +1714,6 @@ class MarkLauncher {
         });
     }
 
-    // ========== 国际化支持 ==========
-
-    /**
-     * 检测系统语言
-     */
-    detectLanguage() {
-        // 获取浏览器语言
-        const browserLang = navigator.language || navigator.userLanguage;
-
-        // 更严格的中文检测 - 只有明确是中文环境才使用中文
-        // 检查常见的中文语言代码
-        const chineseLangCodes = ['zh-CN', 'zh-SG', 'zh-MO', 'zh-HK', 'zh-TW'];
-
-        // 只有当浏览器语言明确是中文时才返回中文
-        if (chineseLangCodes.includes(browserLang)) {
-            return 'zh-CN';
-        }
-
-        // 对于 zh 这种模糊的匹配，需要进一步检查
-        if (browserLang.startsWith('zh')) {
-            // 检查用户的首选语言列表
-            const languages = navigator.languages || [browserLang];
-
-            // 如果用户的语言偏好中英文排在前面，则使用英文
-            const hasEnglishFirst = languages.some((lang, index) => {
-                return index < 2 && (lang.startsWith('en') || lang === 'en');
-            });
-
-            if (hasEnglishFirst) {
-                return 'en';
-            }
-
-            return 'zh-CN';
-        }
-
-        // 默认返回英文
-        return 'en';
-    }
-
-    /**
-     * 获取翻译文本
-     */
-    t(key, params = {}) {
-        if (typeof t === 'function') {
-            // 如果全局t函数存在（从i18n.js加载），使用它
-            return t(key, params);
-        }
-
-        // 否则使用内置的基本翻译
-        const basicTranslations = {
-            'zh-CN': {
-                'bookmarks_bar': 'Bookmarks Bar',
-                'other_bookmarks': 'Other Bookmarks',
-                'all_bookmarks': '全部书签',
-                'pinned': '置顶',
-                'search_bookmarks': '搜索书签...',
-                'search_web': '网络搜索...',
-                'no_bookmarks': '暂无书签',
-                'unnamed_folder': '未命名文件夹',
-                'appearance': '外观',
-                'appearance_desc': '选择偏好的配色模式',
-                'theme_light': '浅色',
-                'theme_dark': '深色',
-                'theme_system': '跟随系统',
-                'theme_light_desc': '明亮清爽的界面风格',
-                'theme_dark_desc': '夜间友好的暗色主题',
-                'theme_system_desc': '根据系统外观自动切换'
-            },
-            'en': {
-                'bookmarks_bar': 'Bookmarks Bar',
-                'other_bookmarks': 'Other Bookmarks',
-                'all_bookmarks': 'All Bookmarks',
-                'pinned': 'Pinned',
-                'search_bookmarks': 'Search bookmarks...',
-                'search_web': 'Search web...',
-                'no_bookmarks': 'No Bookmarks',
-                'unnamed_folder': 'Unnamed Folder',
-                'appearance': 'Appearance',
-                'appearance_desc': 'Choose the visual style you prefer',
-                'theme_light': 'Light',
-                'theme_dark': 'Dark',
-                'theme_system': 'System',
-                'theme_light_desc': 'Bright and clean interface',
-                'theme_dark_desc': 'Eye-friendly dark experience',
-                'theme_system_desc': 'Follow OS preference automatically'
-            }
-        };
-
-        const translations = basicTranslations[this.currentLanguage] || basicTranslations['en'];
-        let text = translations[key] || key;
-
-        // 替换参数占位符
-        Object.keys(params).forEach(param => {
-            text = text.replace(`{${param}}`, params[param]);
-        });
-
-        return text;
-    }
-
-    /**
-     * 初始化界面文本
-     */
-    initializeUIText() {
-        // 更新所有带 data-i18n 属性的元素
-        this.updateI18nElements();
-
-        // 更新主界面文本
-        this.updateMainUIText();
-
-        // 更新按钮提示文本
-        this.updateButtonTitles();
-
-        // 更新设置界面文本
-        this.updateSettingsUIText();
-    }
-
-    /**
-     * 更新所有带 data-i18n 属性的元素
-     */
-    updateI18nElements() {
-        try {
-            const textElements = document.querySelectorAll('[data-i18n]');
-            textElements.forEach(element => {
-                const key = element.getAttribute('data-i18n');
-                if (key && !element.hasAttribute('data-i18n-skip')) {
-                    element.textContent = t(key);
-                }
-            });
-
-            const elements = document.querySelectorAll('*');
-            elements.forEach(element => {
-                Array.from(element.attributes).forEach(attr => {
-                    if (attr.name.startsWith('data-i18n-') && attr.name !== 'data-i18n') {
-                        const targetAttr = attr.name.replace('data-i18n-', '');
-                        const messageKey = attr.value;
-                        if (messageKey) {
-                            this.applyI18nAttribute(element, targetAttr, messageKey);
-                        }
-                    }
-                });
-            });
-        } catch (error) {
-            console.error('updateI18nElements 执行失败:', error);
-        }
-    }
-
-    /**
-     * 将翻译写入指定属性
-     */
-    applyI18nAttribute(element, attributeName, key) {
-        if (!element || !attributeName || !key) {
-            return;
-        }
-
-        const message = t(key);
-        if (!message) {
-            return;
-        }
-
-        if (attributeName === 'html') {
-            element.innerHTML = message;
-        } else if (attributeName === 'text') {
-            element.textContent = message;
-        } else {
-            element.setAttribute(attributeName, message);
-        }
-    }
-
-    /**
-     * 更新主界面文本
-     */
-    updateMainUIText() {
-        // 更新搜索框占位符
-        this.updateSearchPlaceholder();
-
-        // 更新导航标签
-        const bookmarksBarTab = document.getElementById('bookmarksBarTab');
-        const otherBookmarksTab = document.getElementById('otherBookmarksTab');
-
-        if (bookmarksBarTab) {
-            const span = bookmarksBarTab.querySelector('span');
-            if (span) span.textContent = t('bookmarks_bar');
-        }
-
-        if (otherBookmarksTab) {
-            const span = otherBookmarksTab.querySelector('span');
-            if (span) span.textContent = t('other_bookmarks');
-        }
-
-        this.updateMobileBreadcrumb();
-    }
-
-    /**
-     * 根据manifest版本更新关于页面版本号
-     */
-    updateVersionInfo() {
-        try {
-            const versionElement = document.querySelector('[data-i18n="app_version"]');
-            if (!versionElement) {
-                return;
-            }
-
-            const manifest = chrome.runtime && typeof chrome.runtime.getManifest === 'function'
-                ? chrome.runtime.getManifest()
-                : null;
-            const manifestVersion = manifest && manifest.version ? manifest.version : '';
-
-            const localizedText = t('app_version', manifestVersion);
-            const fallbackText = `Version ${manifestVersion || ''}`;
-            versionElement.textContent = localizedText || fallbackText;
-        } catch (error) {
-            console.error('更新版本号失败:', error);
-        }
-    }
-
-    /**
-     * 更新按钮提示文本
-     */
-    updateButtonTitles() {
-        try {
-            const buttons = [
-            { id: 'downloadBtn', title: t('download') },
-            { id: 'historyBtn', title: t('history') },
-            { id: 'bookmarksBtn', title: t('bookmarks_manager') },
-            { id: 'extensionsBtn', title: t('extensions') },
-            { id: 'settingsBtn', title: t('settings') },
-            { id: 'clearSearch', title: t('clear_search') }
-        ];
-
-        buttons.forEach(btn => {
-            const element = document.getElementById(btn.id);
-            if (element) {
-                element.setAttribute('title', btn.title);
-            }
-        });
-        } catch (error) {
-            console.error('updateButtonTitles 执行失败:', error);
-        }
-    }
-
-    /**
-     * 更新设置界面文本
-     */
-    updateSettingsUIText() {
-        // 这里在设置面板打开时会被调用
-        // 具体实现在openSettingsModal方法中
-    }
 }
 
 // 初始化应用

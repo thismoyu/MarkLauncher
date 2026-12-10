@@ -8,11 +8,11 @@
     "description": "Chrome 扩展描述"
   },
   "bookmarks_bar": {
-    "message": "Bookmarks Bar",
+    "message": "书签栏",
     "description": "The title for bookmarks bar folder"
   },
   "other_bookmarks": {
-    "message": "Other Bookmarks",
+    "message": "其他书签",
     "description": "The title for other bookmarks folder"
   },
   "all_bookmarks": {
@@ -24,28 +24,16 @@
     "description": "The title for pinned bookmarks section"
   },
   "search_bookmarks": {
-    "message": "搜索书签...",
+    "message": "搜索书签",
     "description": "Placeholder text for bookmark search input"
   },
   "search_web": {
-    "message": "网络搜索...",
+    "message": "搜索网页",
     "description": "Placeholder text for web search"
   },
   "search_results_title": {
     "message": "搜索结果",
     "description": "The title for search results section"
-  },
-  "bookmarks_bar_folders": {
-    "message": "Bookmarks Bar 文件夹",
-    "description": "The title for bookmarks bar folders section"
-  },
-  "other_bookmarks_folders": {
-    "message": "Other Bookmarks 文件夹",
-    "description": "The title for other bookmarks folders section"
-  },
-  "bookmarks_bar_title": {
-    "message": "书签栏",
-    "description": "The title for bookmarks bar bookmarks section"
   },
   "no_bookmarks": {
     "message": "暂无书签",
@@ -99,9 +87,29 @@
     "message": "取消置顶",
     "description": "Text for unpin bookmark action"
   },
+  "qrcode_failed": { "message": "二维码生成失败，请使用下方按钮复制链接。" },
   "qrcode_share": {
     "message": "二维码分享",
     "description": "Text for QR code share action"
+  },
+  "move_to_folder": { "message": "移动到分组" },
+  "delete_bookmark": { "message": "删除书签" },
+  "confirm_delete_bookmark": {
+    "message": "从 Chrome 书签中删除“$title$”？",
+    "placeholders": { "title": { "content": "$1" } }
+  },
+  "bookmark_edit_failed": {
+    "message": "未能更新书签。$reason$",
+    "placeholders": { "reason": { "content": "$1" } }
+  },
+  "account_folders": { "message": "账户" },
+  "device_folders": { "message": "本机" },
+  "cancel": { "message": "取消" },
+  "switch_search_mode": {
+    "message": "切换书签和网页搜索"
+  },
+  "close": {
+    "message": "关闭"
   },
   "clear_search": {
     "message": "清除搜索",
@@ -143,14 +151,6 @@
     "message": "快捷键操作支持",
     "description": "Feature 4 description"
   },
-  "qrcode_title": {
-    "message": "二维码分享",
-    "description": "The title for QR code sharing modal"
-  },
-  "use_phone_scan": {
-    "message": "📱 使用手机扫描上方二维码快速访问此网站",
-    "description": "Instruction text for QR code sharing"
-  },
   "loading_text": {
     "message": "正在加载书签...",
     "description": "Text shown while loading bookmarks"
@@ -167,17 +167,12 @@
     "message": "加载书签失败",
     "description": "Error message when loading bookmarks fails"
   },
-  "link_copied": {
-    "message": "链接已复制",
-    "description": "Success message when link is copied"
-  },
-  "link_copy_failed": {
-    "message": "复制失败，请手动复制",
-    "description": "Error message when copy fails"
-  },
   "settings_saved": {
     "message": "设置已保存",
     "description": "Success message when settings are saved"
+  },
+  "unnamed_bookmark": {
+    "message": "未命名书签"
   },
   "unnamed_folder": {
     "message": "未命名文件夹",
@@ -207,14 +202,11 @@
     "message": "根据系统外观自动切换",
     "description": "System theme description"
   },
-  "theme_button_title": {
-    "message": "主题设置",
-    "description": "Tooltip for theme toggle button"
-  },
   "toggle_navigation": {
     "message": "切换导航",
     "description": "Tooltip for mobile navigation toggle"
   },
+  "more_actions": { "message": "更多" },
   "open_actions_menu": {
     "message": "打开操作菜单",
     "description": "Tooltip for mobile actions dropdown"
@@ -226,34 +218,6 @@
   "appearance_desc": {
     "message": "选择偏好的配色模式",
     "description": "Appearance panel description"
-  },
-  "sync_status": {
-    "message": "同步状态",
-    "description": "Sync status label"
-  },
-  "sync_checking": {
-    "message": "检查中...",
-    "description": "Sync status checking text"
-  },
-  "sync_enabled": {
-    "message": "同步已启用",
-    "description": "Sync enabled status"
-  },
-  "sync_disabled": {
-    "message": "同步未启用",
-    "description": "Sync disabled status"
-  },
-  "sync_checking_status": {
-    "message": "正在检测同步服务状态...",
-    "description": "Checking sync status description"
-  },
-  "sync_enabled_desc": {
-    "message": "置顶数据将跨设备同步。请确保已登录 Chrome 账户。",
-    "description": "Sync enabled description"
-  },
-  "sync_disabled_desc": {
-    "message": "置顶数据仅保存在本地，无法跨设备同步。",
-    "description": "Sync disabled description"
   },
   "sync_quota_error": {
     "message": "同步存储空间不足，请联系支持。",
